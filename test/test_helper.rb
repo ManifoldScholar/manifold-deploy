@@ -54,7 +54,11 @@ module Manifold
       @ask.shift
     end
 
-    def select(*_args, **_kwargs)
+    # Mirrors tty-prompt, which treats an integer-like String default as a
+    # 1-based index and raises when comparing it numerically.
+    def select(*_args, default: nil, **_kwargs)
+      raise ArgumentError, "integer-like String default #{default.inspect} must be an index" if default.is_a?(String) && default =~ /\A\d+\z/
+
       @select.shift
     end
 

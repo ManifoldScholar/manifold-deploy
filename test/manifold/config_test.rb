@@ -103,6 +103,52 @@ class ConfigTest < Minitest::Test
     end
   end
 
+  # -- postgres version ------------------------------------------------------
+
+  def test_new_local_destination_defaults_to_17
+    c = build_config(database: "local")
+    assert_equal "17", c.postgres_version
+    db = c.to_override.dig(:accessories, :db)
+    assert_equal "#{Config::POSTGRES_IMAGE}:17-alpine", db[:image]
+    assert_equal ["data:/var/lib/postgresql/data"], db[:directories]
+  end
+
+  def test_postgres_18_uses_parent_data_mount
+    db = build_config(database: "local", postgres_version: "18").to_override.dig(:accessories, :db)
+    assert_equal "#{Config::POSTGRES_IMAGE}:18-alpine", db[:image]
+    assert_equal ["data:/var/lib/postgresql"], db[:directories]
+  end
+
+  def test_postgres_17_keeps_legacy_data_mount
+    db = build_config(database: "local", postgres_version: "17").to_override.dig(:accessories, :db)
+    assert_equal ["data:/var/lib/postgresql/data"], db[:directories]
+  end
+
+  def test_postgres_version_round_trips
+    with_tmp_root do
+      build_config(dest: "prod", database: "local", postgres_version: "17").write
+      assert_equal "17", Config.load("prod").postgres_version
+    end
+  end
+
+  # A legacy destination on the stock postgres image reads back as its version
+  # and keeps the legacy mount, so a redeploy doesn't relocate its data dir.
+  def test_legacy_postgres_image_is_preserved
+    with_tmp_root do
+      File.write(Config.deploy_file("legacy"), <<~YAML)
+        servers:
+          web:
+            hosts: ["203.0.113.1"]
+        accessories:
+          db:
+            image: postgres:15-alpine
+      YAML
+      c = Config.load("legacy")
+      assert_equal "15", c.postgres_version
+      assert_equal ["data:/var/lib/postgresql/data"], c.to_override.dig(:accessories, :db, :directories)
+    end
+  end
+
   def test_minio_storage_sets_web_cmd_and_no_volume
     h = build_config(storage: "minio", minio_root_password: "x").to_override
     assert_includes h.dig(:servers, :web, :cmd), "ensure-bucket"

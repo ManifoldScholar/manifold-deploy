@@ -230,7 +230,9 @@ module Manifold
         pw    = @secrets["RAILS_DB_PASS"]
 
         docker = "docker run --rm --network kamal -e PGPASSWORD=#{Shellwords.escape(pw)}"
-        image  = "postgres:15-alpine"
+        # An ephemeral psql client against the managed server — the stock Postgres
+        # image, not pgautoupgrade, whose boot-time upgrade logic has no role here.
+        image  = "postgres:#{Config::POSTGRES_VERSIONS.last}-alpine"
         conn   = "-h #{host} -p #{port} -U #{user}"
 
         # Managed Postgres providers (e.g. DigitalOcean) don't expose the
