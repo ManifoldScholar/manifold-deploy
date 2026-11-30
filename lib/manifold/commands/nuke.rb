@@ -6,17 +6,20 @@ module Manifold
       def call(**options)
         host, ssh_user, dest = resolve_host!(options[:destination])
 
-        accessories = Config.merged_accessories(dest).keys
+        @config = Config.load(dest)
+        accessories = @config.accessories.keys
         prefix = "manifold-#{dest}"
         containers = accessories.map { |a| "#{prefix}-#{a}" }
 
         UI.newline
         UI.warn "This will completely remove the Manifold deployment '#{dest}' from #{host}."
         UI.warn "All containers, volumes, and data directories for this destination will be deleted."
-        UI.warn "Data that has not been backed up will be lost."
+        UI.newline
+        UI.warn "- This deployment uses a local database. ALL DATA WILL BE LOST." if @config.local_database?
+        UI.warn "- This deployment uses a local filestore. ALL FILES WILL BE LOST." if @config.local_storage?
         UI.newline
 
-        confirm = prompt.ask("Type 'yes' to confirm:") do |q|
+        confirm = prompt.ask("Type 'yes' to confirm (or CTRL-C to cancel):") do |q|
           q.validate(/\Ayes\z/, "You must type 'yes' to confirm")
           q.required true
         end
@@ -44,7 +47,7 @@ module Manifold
           UI.step "Kamal cleanup incomplete, removing remaining containers directly..."
           system("ssh", "#{ssh_user}@#{host}",
             "docker rm -f #{containers.join(' ')} 2>/dev/null; " \
-            "docker container prune -f --filter label=service=manifold --filter label=destination=#{dest} 2>/dev/null; " \
+            "docker container prune -f --filter label=service=manifold-api --filter label=destination=#{dest} 2>/dev/null; " \
             "true"
           )
         end

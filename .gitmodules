@@ -1,4 +1,4 @@
 [submodule "manifold"]
 	path = manifold
 	url = https://github.com/ManifoldScholar/manifold.git
-	branch = main
+	branch = release

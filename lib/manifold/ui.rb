@@ -28,6 +28,10 @@ module Manifold
       .bold(true)
       .foreground("#FF4444")
 
+    HAPPY_STYLE = Lipgloss::Style.new
+      .bold(true)
+      .foreground("#7D56F4")
+
     LABEL_STYLE = Lipgloss::Style.new
       .bold(true)
       .foreground("#FAFAFA")
@@ -40,7 +44,9 @@ module Manifold
     end
 
     def step(text)
+      newline
       puts STEP_STYLE.render("==> #{text}")
+      newline
     end
 
     def info(text)
@@ -53,6 +59,10 @@ module Manifold
 
     def error(text)
       $stderr.puts ERROR_STYLE.render(text)
+    end
+
+    def happy(text)
+      puts HAPPY_STYLE.render(text)
     end
 
     def newline

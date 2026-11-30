@@ -43,8 +43,8 @@ x-rails-secrets: &rails-secrets
 # The primary service is the Rails API. Kamal builds its image, manages
 # zero-downtime deploys, and routes `kamal app exec` / `kamal console` here.
 
-service: manifold
-image: manifold-api
+service: manifold-api
+image: ghcr.io/manifoldscholar/manifold-api
 
 servers:
   web:
@@ -70,12 +70,6 @@ proxy:
   healthcheck:
     path: /api/up
 
-builder:
-  arch: amd64  # Your server's architecture: amd64 (x86_64) or arm64 (aarch64)
-  context: ./manifold/api
-  dockerfile: ./manifold/api/Dockerfile
-  target: production
-
 env:
   clear:
     <<: *rails-env
@@ -85,13 +79,6 @@ env:
     WORKER_COUNT: "2"
     RAILS_MAX_THREADS: "20"
   secret: *rails-secrets
-
-# -- Registry -----------------------------------------------------------------
-# Uses a local Docker registry on the server. No external registry account
-# needed. See: https://kamal-deploy.org/docs/configuration/docker-registry/
-
-registry:
-  server: localhost:5555
 
 # -- SSH ----------------------------------------------------------------------
 
@@ -120,7 +107,7 @@ aliases:
 
 accessories:
   client:
-    image: localhost:5555/manifold-client:latest
+    image: ghcr.io/manifoldscholar/manifold-client:9.2.1
     host: *server-ip
     proxy:
       host: *domain
