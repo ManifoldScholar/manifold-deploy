@@ -39,7 +39,7 @@ class ConfigTest < Minitest::Test
     assert_equal "manifold-staging", c.svc
     assert_equal "203.0.113.9", c.effective_domain
     assert_equal "http://203.0.113.9", c.client_url
-    assert_equal "staging-uploads:/srv/app/public/system", c.send(:uploads_volume)
+    assert_equal "manifold-staging-uploads:/srv/app/public/system", c.send(:uploads_volume)
   end
 
   def test_derived_values_with_ssl
@@ -77,6 +77,30 @@ class ConfigTest < Minitest::Test
     h = build_config(storage: "local").to_override
     assert_includes h.dig(:servers, :web, :options, :volume), "uploads"
     assert_includes h.dig(:servers, :worker, :options, :volume), "uploads"
+  end
+
+  def test_new_local_destination_uses_namespaced_uploads_volume
+    c = build_config(dest: "staging", storage: "local")
+    assert_equal "manifold-staging-uploads", c.uploads_volume_name
+    assert_includes c.to_override.dig(:servers, :web, :options, :volume), "manifold-staging-uploads:"
+  end
+
+  def test_new_uploads_volume_name_round_trips
+    with_tmp_root do
+      build_config(dest: "prod", storage: "local").write
+      assert_equal "manifold-prod-uploads", Config.load("prod").uploads_volume_name
+    end
+  end
+
+  # An established destination keeps whatever volume its deploy file already
+  # names, so a redeploy never remounts an empty volume and orphans uploads.
+  def test_existing_uploads_volume_name_is_preserved
+    with_tmp_root do
+      legacy = build_config(dest: "prod", storage: "local")
+      legacy.instance_variable_set(:@uploads_volume_name, "prod-uploads")
+      legacy.write
+      assert_equal "prod-uploads", Config.load("prod").uploads_volume_name
+    end
   end
 
   def test_minio_storage_sets_web_cmd_and_no_volume

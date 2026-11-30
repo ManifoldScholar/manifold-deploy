@@ -286,11 +286,11 @@ module Manifold
       # -- file helpers -------------------------------------------------------
 
       def restore_local_files
-        volume = "#{@dest}-uploads"
+        volume = @config.uploads_volume_name
 
         ssh_or_abort! <<~BASH
           docker run --rm \
-            -v #{volume}:/dest \
+            -v #{Shellwords.escape(volume)}:/dest \
             -v #{@stage}/uploads:/src:ro \
             alpine sh -c 'find /dest -mindepth 1 -delete 2>/dev/null; cp -a /src/. /dest/'
         BASH
