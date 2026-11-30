@@ -1,6 +1,6 @@
 require "securerandom"
 require "shellwords"
-require_relative "../settings"
+require_relative "../config"
 
 module Manifold
   module Commands
@@ -10,14 +10,14 @@ module Manifold
       argument :backup, required: true, desc: "Path to v8 backup tar file"
 
       # Hardcoded to match the `POSTGRES_DB` value in the local DB accessory
-      # template. External-DB destinations use @settings.db_name instead.
+      # template. External-DB destinations use @config.db_name instead.
       LOCAL_PRIMARY_DB = "manifold_production".freeze
 
       def call(backup:, **options)
         @backup_path = File.expand_path(backup)
         @host, @ssh_user, @dest = resolve_host!(options[:destination])
-        @settings = Settings.load(@dest)
-        @secrets  = Config.read_secrets(@dest)
+        @config   = Config.load(@dest)
+        @secrets  = @config.secrets
         @stage    = "/tmp/manifold-import-#{@dest}-#{SecureRandom.hex(4)}"
 
         validate_local!
@@ -45,16 +45,16 @@ module Manifold
           abort_with "Backup file not found: #{@backup_path}"
         end
 
-        unless @settings.persisted?
+        unless @config.persisted?
           abort_with "No saved settings for '#{@dest}'. Run 'bin/deploy configure -d #{@dest}' first."
         end
 
-        require_secret!("POSTGRES_PASSWORD")   if @settings.local_database?
-        require_secret!("RAILS_DB_PASS")       if @settings.external_database?
-        require_secret!("MINIO_ROOT_USER")     if @settings.minio_storage?
-        require_secret!("MINIO_ROOT_PASSWORD") if @settings.minio_storage?
-        require_secret!("S3_ACCESS_KEY_ID")    if @settings.s3_storage?
-        require_secret!("S3_SECRET_ACCESS_KEY") if @settings.s3_storage?
+        require_secret!("POSTGRES_PASSWORD")   if @config.local_database?
+        require_secret!("RAILS_DB_PASS")       if @config.external_database?
+        require_secret!("MINIO_ROOT_USER")     if @config.minio_storage?
+        require_secret!("MINIO_ROOT_PASSWORD") if @config.minio_storage?
+        require_secret!("S3_ACCESS_KEY_ID")    if @config.s3_storage?
+        require_secret!("S3_SECRET_ACCESS_KEY") if @config.s3_storage?
       end
 
       def confirm!
@@ -64,8 +64,8 @@ module Manifold
         UI.key_value_list(
           "Backup"   => @backup_path,
           "Server"   => @host,
-          "Database" => @settings.database,
-          "Storage"  => @settings.storage
+          "Database" => @config.database,
+          "Storage"  => @config.storage
         )
         UI.newline
         UI.warn "This will REPLACE the database and uploaded files for '#{@dest}'."
@@ -113,8 +113,8 @@ module Manifold
       end
 
       def restore_database
-        UI.step "Restoring database (#{@settings.database})..."
-        if @settings.local_database?
+        UI.step "Restoring database (#{@config.database})..."
+        if @config.local_database?
           restore_local_database
         else
           restore_external_database
@@ -122,8 +122,8 @@ module Manifold
       end
 
       def restore_files
-        UI.step "Restoring uploaded files (#{@settings.storage})..."
-        if @settings.local_storage?
+        UI.step "Restoring uploaded files (#{@config.storage})..."
+        if @config.local_storage?
           restore_local_files
         else
           restore_s3_files
@@ -169,7 +169,7 @@ module Manifold
       def find_app_container(role)
         out = ssh_capture(@host, @ssh_user,
           "docker ps -a --latest --format '{{.Names}}' " \
-          "--filter label=service=manifold " \
+          "--filter label=service=manifold-api " \
           "--filter label=destination=#{@dest} " \
           "--filter label=role=#{role}")
         name = out.to_s.strip
@@ -205,7 +205,7 @@ module Manifold
       # -- database helpers ---------------------------------------------------
 
       def restore_local_database
-        db_container = "#{@settings.svc}-db"
+        db_container = "#{@config.svc}-db"
         primary = LOCAL_PRIMARY_DB
         cache   = "#{primary}_cache"
 
@@ -222,10 +222,10 @@ module Manifold
       end
 
       def restore_external_database
-        host = @settings.db_host
-        port = @settings.db_port || "5432"
-        user = @settings.db_user
-        name = @settings.db_name
+        host = @config.db_host
+        port = @config.db_port || "5432"
+        user = @config.db_user
+        name = @config.db_name
         cache = "#{name}_cache"
         pw    = @secrets["RAILS_DB_PASS"]
 
@@ -329,15 +329,15 @@ module Manifold
       end
 
       def s3_connection
-        if @settings.minio_storage?
+        if @config.minio_storage?
           [
-            "http://#{@settings.svc}-storage:9000",
+            "http://#{@config.svc}-storage:9000",
             @secrets["MINIO_ROOT_USER"],
             @secrets["MINIO_ROOT_PASSWORD"]
           ]
         else
           [
-            @settings.s3_endpoint,
+            @config.s3_endpoint,
             @secrets["S3_ACCESS_KEY_ID"],
             @secrets["S3_SECRET_ACCESS_KEY"]
           ]
@@ -345,7 +345,7 @@ module Manifold
       end
 
       def s3_bucket
-        @settings.minio_storage? ? "#{@settings.svc}-storage" : @settings.s3_bucket
+        @config.minio_storage? ? "#{@config.svc}-storage" : @config.s3_bucket
       end
 
       # -- misc ---------------------------------------------------------------

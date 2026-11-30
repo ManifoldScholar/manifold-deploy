@@ -17,8 +17,11 @@ $stderr.reopen("/dev/tty", "w")
 require_relative "../../lib/manifold/ui"
 require_relative "../../lib/manifold/config"
 
-server = ENV.fetch("KAMAL_HOSTS").split(",").first
+# Prebuilt destinations let Kamal boot the GHCR client image; no reboot needed.
 dest = ENV["KAMAL_DESTINATION"]
+exit 0 if dest.nil? || Manifold::Config.load(dest).prebuilt?
+
+server = ENV.fetch("KAMAL_HOSTS").split(",").first
 dest_flag = dest ? ["-d", dest] : []
 container = dest ? "manifold-#{dest}-client" : "manifold-client"
 

@@ -1,9 +1,14 @@
 manifold-backup*
+
 .kamal/secrets
 .kamal/secrets.*
 !.kamal/secrets-example
+
 config/deploy.*.yml
+
 .env
 .idea/
 .DS_Store
+.ruby-lsp
 
+.gitmodules

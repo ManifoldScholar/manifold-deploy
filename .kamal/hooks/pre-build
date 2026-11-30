@@ -17,6 +17,10 @@ $stderr.reopen("/dev/tty", "w")
 require_relative "../../lib/manifold/ui"
 require_relative "../../lib/manifold/config"
 
+# Prebuilt destinations pull the client from GHCR; nothing to build here.
+dest = ENV["KAMAL_DESTINATION"]
+exit 0 if dest.nil? || Manifold::Config.load(dest).prebuilt?
+
 CLIENT_IMAGE = "localhost:5555/manifold-client"
 REGISTRY_PORT = 5555
 
