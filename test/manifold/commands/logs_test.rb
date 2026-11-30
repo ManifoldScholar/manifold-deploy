@@ -1,4 +1,5 @@
 require_relative "../../test_helper"
+require "shellwords"
 
 class LogsTest < Minitest::Test
   def setup
@@ -33,5 +34,17 @@ class LogsTest < Minitest::Test
 
   def test_explicit_flags_override_default
     assert_includes run_logs(container: "client", flags: %w[--tail 50]), "docker logs $CONTAINER_NAME --tail 50"
+  end
+
+  def test_flags_are_shell_escaped
+    script = run_logs(container: "client", flags: ["--tail", "50; rm -rf /"])
+    refute_includes script, "50; rm -rf /"
+    assert_includes script, Shellwords.escape("50; rm -rf /")
+  end
+
+  def test_passthrough_container_is_shell_escaped
+    script = run_logs(container: "foo; rm -rf /")
+    refute_includes script, "echo foo; rm -rf /"
+    assert_includes script, Shellwords.escape("foo; rm -rf /")
   end
 end
