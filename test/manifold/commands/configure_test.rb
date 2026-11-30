@@ -8,7 +8,7 @@ class ConfigureTest < Minitest::Test
   def test_fresh_prebuilt_local_local_wizard
     @cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new(
       ask: ["203.0.113.9", "", "10"],
-      select: %w[prebuilt local local],
+      select: %w[prebuilt local 17 local],
       yes: [true]
     ))
 
@@ -62,7 +62,7 @@ class ConfigureTest < Minitest::Test
   def test_editing_legacy_minio_destination_preserves_backend
     @cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new(
       ask: ["203.0.113.5", "m.example.com", "v10"],
-      select: %w[prebuilt local]
+      select: %w[prebuilt local 17]
     ))
 
     config = nil

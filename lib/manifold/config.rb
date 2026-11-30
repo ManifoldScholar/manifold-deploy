@@ -28,6 +28,17 @@ module Manifold
     LOCAL_REGISTRY = "localhost:5555".freeze
     DEFAULT_VERSION = "v10".freeze
 
+    POSTGRES_IMAGE = "pgautoupgrade/pgautoupgrade".freeze
+    POSTGRES_VERSIONS = %w[15 16 17 18 19].freeze
+    DEFAULT_POSTGRES_VERSION = "17".freeze
+
+    # Postgres 18 moved PGDATA into a versioned subdirectory and relocated the
+    # image's declared volume from the data dir to its parent, so the mount
+    # target differs on either side of that boundary.
+    POSTGRES_DATA_DIR = "/var/lib/postgresql".freeze
+    POSTGRES_DATA_DIR_LEGACY = "/var/lib/postgresql/data".freeze
+    POSTGRES_VERSIONED_DATADIR_MIN = 18
+
     # Non-secret deployment options. Each is read from and written to the
     # generated override on parse/serialize.
     OPTIONS = %i[
@@ -121,6 +132,7 @@ module Manifold
     end
 
     attr_accessor(*OPTIONS, *SECRETS)
+    attr_writer :postgres_version
     attr_reader :dest
 
     # @param dest [String]
@@ -163,12 +175,17 @@ module Manifold
     def s3_storage? = storage == "s3"
     def s3_compatible? = minio_storage? || s3_storage?
     def ssl_disabled? = domain.nil? || domain.to_s.empty?
+    def postgres_versioned_datadir? = postgres_version.to_i >= POSTGRES_VERSIONED_DATADIR_MIN
 
     # --- derived values -----------------------------------------------------
 
     def svc = "manifold-#{dest}"
     def effective_domain = ssl_disabled? ? server_ip : domain
     def client_url = ssl_disabled? ? "http://#{server_ip}" : "https://#{domain}"
+
+    def postgres_version = @postgres_version || DEFAULT_POSTGRES_VERSION
+    def postgres_image = "#{POSTGRES_IMAGE}:#{postgres_version}-alpine"
+    def postgres_data_mount = postgres_versioned_datadir? ? POSTGRES_DATA_DIR : POSTGRES_DATA_DIR_LEGACY
 
     # Preserved from an existing deploy file if present, so established
     # destinations keep their original volume; new ones get the namespaced name.
@@ -251,6 +268,7 @@ module Manifold
     def read_database_options(env)
       if @override.dig(:accessories, :db)
         self.database = "local"
+        @postgres_version = read_postgres_version
       else
         self.database = "external"
         self.db_host = env[:RAILS_DB_HOST]
@@ -258,6 +276,12 @@ module Manifold
         self.db_user = env[:RAILS_DB_USER]
         self.db_name = env[:RAILS_DB_NAME]
       end
+    end
+
+    # A destination predating the version option falls back to the floor, so it
+    # keeps running the Postgres it was created with rather than silently moving.
+    def read_postgres_version
+      @override.dig(:accessories, :db, :image).to_s[/:(\d+)-alpine\z/, 1] || POSTGRES_VERSIONS.first
     end
 
     def read_storage_options(env)
@@ -401,13 +425,13 @@ module Manifold
     def db_accessory
       {
         service: "#{svc}-db",
-        image: "postgres:15-alpine",
+        image: postgres_image,
         host: server_ip,
         env: {
           clear: { POSTGRES_USER: "manifold", POSTGRES_DB: "manifold_production" },
           secret: ["POSTGRES_PASSWORD"],
         },
-        directories: ["data:/var/lib/postgresql/data"],
+        directories: ["data:#{postgres_data_mount}"],
         options: { "shm-size": "2g" },
       }
     end

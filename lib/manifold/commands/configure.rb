@@ -127,12 +127,35 @@ module Manifold
         UI.info "If you select 'local', we'll set up a database that'll run on your server."
         UI.info "If you have an existing database already that you want to use (such as a managed database), select 'external'."
         select_setting :database, "Database:", %w[local external], default: "local"
-        return unless @config.external_database?
+
+        if @config.local_database?
+          prompt_postgres_version
+          return
+        end
 
         ask_setting :db_host, "Database host:", required: true
         ask_setting :db_port, "Database port:", default: "5432"
         ask_setting :db_user, "Database user:", default: "manifold"
         ask_setting :db_name, "Database name:", default: "manifold_production"
+      end
+
+      def prompt_postgres_version
+        current = @config.postgres_version
+        choices = Config::POSTGRES_VERSIONS.select { |v| v.to_i >= current.to_i }
+
+        UI.newline
+        if @config.persisted?
+          UI.info "This deployment is currently using PostgreSQL version #{current}. You can upgrade to a newer major version, but you cannot downgrade."
+          if choices.size > 1
+            UI.warn "Upgrades run automatically on your next deploy."
+            UI.warn "The database will be offline during the upgrade. Plan for downtime."
+            UI.warn "Back up the database first!"
+          end
+        else
+          UI.info "Choose a PostgreSQL major version. You can upgrade it later, but never downgrade."
+        end
+
+        select_setting :postgres_version, "PostgreSQL version:", choices, default: current
       end
 
       def prompt_storage
@@ -218,8 +241,13 @@ module Manifold
       def select_setting(key, message, choices, default: nil, newline: :none)
         current = @config.public_send(key)
         current = default if blank?(current)
+
+        options = {}
+        index = choices.index(current)
+        options[:default] = index + 1 if index
+
         result = wrap_question(newline) do
-          prompt.select(message, choices, default: current)
+          prompt.select(message, choices, **options)
         end
         @config.public_send("#{key}=", result)
       end
@@ -289,7 +317,7 @@ module Manifold
           UI.info "  CREATE DATABASE #{@config.db_name};"
           UI.info "  CREATE DATABASE #{@config.db_name}_cache;"
         else
-          UI.info "Local PostgreSQL container"
+          UI.info "Local PostgreSQL #{@config.postgres_version} container"
           UI.info "The database will be created and initialized as part of the deployment."
         end
 
