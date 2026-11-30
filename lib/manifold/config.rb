@@ -158,6 +158,7 @@ module Manifold
     def local_database? = database == "local"
     def external_database? = database == "external"
     def local_storage? = storage == "local"
+    # MinIO is legacy; support it for existing configs, but not allowed for new ones
     def minio_storage? = storage == "minio"
     def s3_storage? = storage == "s3"
     def s3_compatible? = minio_storage? || s3_storage?

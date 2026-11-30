@@ -73,7 +73,7 @@ Because the destination file is regenerated on every `configure` run, manual edi
 
 ### Database and storage variants
 
-The wizard picks a database (`local` container vs `external` managed) and a storage backend (`local` filesystem / `minio` accessory / external `s3`). These choices gate the variant methods of `config.rb` (`database_env`, `storage_env`, `reconcile_accessories`, `database_secrets`, `storage_secrets`) and drive branching in `commands/import.rb` (local vs external DB restore, local-volume vs S3/MinIO file restore). Any change to a variant must be reflected consistently across the option predicates, the env/accessory reconciliation, the secrets rendering, and the import command.
+The wizard offers a database (`local` container vs `external` managed) and a storage backend (`local` filesystem or external `s3`). A third storage backend, `minio` (an S3-compatible accessory), is **legacy**: `config.rb` still parses, operates, and regenerates existing MinIO destinations and `import.rb` still restores them, but the wizard no longer creates new ones — it detects a loaded MinIO config and preserves it instead of forcing a migration. These choices gate the variant methods of `config.rb` (`database_env`, `storage_env`, `reconcile_accessories`, `database_secrets`, `storage_secrets`) and drive branching in `commands/import.rb` (local vs external DB restore, local-volume vs S3/MinIO file restore). Any change to a variant must be reflected consistently across the option predicates, the env/accessory reconciliation, the secrets rendering, and the import command.
 
 ### Kamal hooks (`.kamal/hooks/`)
 

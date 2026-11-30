@@ -59,6 +59,27 @@ class ConfigureTest < Minitest::Test
     assert_equal "SECRETKEY", config.s3_secret_access_key
   end
 
+  def test_editing_legacy_minio_destination_preserves_backend
+    @cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new(
+      ask: ["203.0.113.5", "m.example.com", "v10"],
+      select: %w[prebuilt local]
+    ))
+
+    config = nil
+    out = nil
+    with_tmp_root do
+      build_config(dest: "prod", domain: "m.example.com", database: "local",
+                   storage: "minio", postgres_password: "pgpw", minio_root_password: "mpw").write
+      out, = capture_io { @cmd.call(destination: "prod") }
+      config = Manifold::Config.load("prod")
+    end
+
+    assert config.minio_storage?
+    assert config.to_override[:accessories].key?(:storage)
+    assert_equal "mpw", config.minio_root_password
+    assert_includes out, "MinIO"
+  end
+
   def test_regenerate_without_saved_settings_aborts
     @cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new)
     with_tmp_root do

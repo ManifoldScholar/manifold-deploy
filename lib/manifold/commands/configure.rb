@@ -137,6 +137,13 @@ module Manifold
 
       def prompt_storage
         UI.step "Where should Manifold store its files?"
+
+        if @config.minio_storage?
+          UI.warn "This configuration uses MinIO. You can continue to use MinIO, but is no longer supported for new deployments."
+          UI.info "To move off MinIO, migrate its objects to S3 or local storage, then re-run this wizard."
+          return
+        end
+
         UI.info "Manifold needs a place to store files. It can store them in the local filesyste or in a S3-compatible bucket."
         select_setting :storage, "Storage backend:", %w[local s3], default: "local"
         return unless @config.s3_storage?
@@ -292,6 +299,9 @@ module Manifold
         case @config.storage
         when "local"
           UI.info "Local filesystem (uploads persist in /srv/app/public/system)"
+        when "minio"
+          UI.info "Storage: MinIO (legacy S3-compatible accessory)"
+          UI.info "The existing MinIO storage accessory will be deployed alongside the application."
         when "seaweedfs"
           UI.info "Storage: SeaweedFS (S3-compatible object storage)"
           UI.info "The storage accessory will be deployed alongside the application."
