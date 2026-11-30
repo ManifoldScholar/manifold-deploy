@@ -69,7 +69,7 @@ module Manifold
         )
         UI.newline
         UI.warn "This will REPLACE the database and uploaded files for '#{@dest}'."
-        UI.warn "All existing data for this destination will be lost."
+        UI.warn "All existing data for this destination will be lost! Are you sure?"
         UI.newline
 
         result = prompt.ask("Type 'yes' to confirm:") do |q|
