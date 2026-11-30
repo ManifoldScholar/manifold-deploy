@@ -30,7 +30,18 @@ bin/deploy import <backup.tar> -d <dest>  # restore a v8 backup (REPLACES db + f
 bin/deploy nuke   -d <dest>         # destroy a destination (containers, volumes, data)
 ```
 
-There is no automated test suite; changes are validated by running `bin/deploy` and `kamal` against a server.
+## Testing
+
+```bash
+bundle install   # first run after adding the test group (pulls minitest, minitest-mock, rake)
+rake test        # run the full suite (test/**/*_test.rb)
+```
+
+Minitest, in `test/`. The suite covers the local logic only — it never touches a server. `test/manifold/config_test.rb` is the core: it exercises `Config` predicates, derived values, override reconciliation (including stale-key removal when a backend changes), secrets serialization, and a full generate→reload round-trip across the database/storage variant matrix. Command tests under `test/manifold/commands/` drive each subcommand's branching with SSH/`system`/`exec` stubbed, asserting on the commands they *would* run.
+
+`test/test_helper.rb` provides the shared doubles: `FakePrompt` (scripted `ask`/`select`/`yes?` answers, so wizard and confirmation flows run without a TTY), `with_tmp_root` (points `Config.root` at a throwaway dir seeded with the committed base, so generated files never touch the repo), and `build_config` (a `Config` factory with per-variant overrides). Stubbing uses `Object#stub` from the `minitest-mock` gem — Minitest 6 extracted mock/stub out of the core gem, so `minitest-mock` is a required test dependency.
+
+Beyond this suite, destination deploys are still validated by running `bin/deploy` and `kamal` against a server.
 
 ## Architecture
 
@@ -47,28 +58,22 @@ A **destination** (e.g. `production`, `staging`) is one deployment instance. Eve
 
 - `cli.rb` — `Dry::CLI::Registry`; registers each subcommand.
 - `command.rb` — base `Manifold::Command`. Provides the shared `-d/--destination` option and SSH helpers (`ssh_exec!`, `ssh_run`, `ssh_capture`) and `resolve_host!`.
-- `config.rb` — `Manifold::Config`: locates/parses deploy + secrets files (YAML through ERB), resolves the target host and SSH user, and re-reads previously saved wizard settings/secrets.
-- `settings.rb` — `Manifold::Settings`: the accumulating value object for the wizard. Holds all fields, loads prior values from disk, exposes predicates (`local_database?`, `s3_storage?`, `ssl_disabled?`, …) and derived template values (`svc`, `client_url`, `effective_domain`).
+- `config.rb` — `Manifold::Config`: the in-memory truth of a destination's Kamal config. It parses the generated `config/deploy.<dest>.yml` + `.kamal/secrets.<dest>` (YAML through ERB) into deployment options, exposes those options as attributes plus predicates (`local_database?`, `s3_storage?`, `ssl_disabled?`, …) and derived values (`svc`, `client_url`, `effective_domain`, `host`), and serializes itself back out. This single class owns parsing, the wizard's value object, override assembly, and secrets rendering.
 - `commands/*.rb` — one file per subcommand.
-- `deploy_config_builder.rb` — `Manifold::Kamal::ConfigBuilder`: assembles `config/deploy.<dest>.yml` as a Ruby Hash (one method per database/storage/build variant) and serializes it with Psych.
-- `templates/secrets.erb` — rendered by the wizard into `.kamal/secrets.<dest>`; `s` is the `Settings` instance in template scope.
+- `banner.rb` — `Manifold::Banner`: renders the startup ASCII-art banner (tty-font + pastel).
 - `ui.rb` — `Manifold::UI` output helpers (lipgloss styling). Use these for all user-facing output.
 
-### Configure → settings round-trip (important)
+### Configure → config round-trip (important)
 
-The generated `config/deploy.<dest>.yml` embeds a machine-readable comment:
+`Config` recovers prior choices by **re-parsing the generated destination file itself**, not a separate settings store. `read_options` reads each deployment option back out of the actual Kamal keys in `config/deploy.<dest>.yml` (e.g. `database` is `local` when an `accessories.db` exists, `external` otherwise); `read_secret_values` recovers literal secrets from `.kamal/secrets.<dest>`, skipping `$VAR` references, and `SECRET_KEYS` maps those file keys back to attributes. This is how re-running `configure` (and `--regenerate`) restores defaults.
 
-```
-# bin/deploy configure: server_ip=... domain=... database=... storage=...
-```
-
-`Settings.to_settings_comment` writes it; `Config.read_saved_settings` parses it back. This is how re-running `configure` (and `--regenerate`) recovers prior non-secret choices. Secrets are recovered separately from `.kamal/secrets.<dest>` via `Settings::SECRET_KEYS`. When adding a new wizard field that must survive a round-trip, update **both** `Settings::FIELDS` and the key list in `to_settings_comment` (and `SECRET_KEYS` for secrets).
+Each option owns a known set of Kamal keys. On serialize, `to_override` clears and re-emits those keys (`CORE_ENV_KEYS`, `DB_ENV_KEYS`, `STORAGE_ENV_KEYS`, and the owned accessories), so switching a value from s3 to local removes the stale s3 keys while any key no option owns is preserved. When adding a new wizard field that must survive a round-trip, update `OPTIONS` (or `SECRETS` + `SECRET_KEYS`), its `read_*` parse path, and its `reconcile_*`/`*_env` serialize path. The round-trip tests in `test/manifold/config_test.rb` guard this contract.
 
 Because the destination file is regenerated on every `configure` run, manual edits to it are lost. Persistent overrides (e.g. `ssh.user`) belong in the committed `config/deploy.yml`, not the destination file.
 
 ### Database and storage variants
 
-The wizard picks a database (`local` container vs `external` managed) and a storage backend (`local` filesystem / `minio` accessory / external `s3`). These choices gate the variant methods of `deploy_config_builder.rb` (e.g. `database_env`, `storage_env`, `accessories_section`) and the `<% if %>` sections of `templates/secrets.erb`, and drive branching in `commands/import.rb` (local vs external DB restore, local-volume vs S3/MinIO file restore). Any change to a variant must be reflected consistently across the builder, the secrets template, the settings predicates, and the import command.
+The wizard picks a database (`local` container vs `external` managed) and a storage backend (`local` filesystem / `minio` accessory / external `s3`). These choices gate the variant methods of `config.rb` (`database_env`, `storage_env`, `reconcile_accessories`, `database_secrets`, `storage_secrets`) and drive branching in `commands/import.rb` (local vs external DB restore, local-volume vs S3/MinIO file restore). Any change to a variant must be reflected consistently across the option predicates, the env/accessory reconciliation, the secrets rendering, and the import command.
 
 ### Kamal hooks (`.kamal/hooks/`)
 

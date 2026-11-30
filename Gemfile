@@ -7,3 +7,9 @@ gem "tty-font", "~> 0.5"
 gem "pastel", "~> 0.8"
 gem "lipgloss", "~> 0.2"
 gem "kamal", "~> 2.0"
+
+group :test do
+  gem "minitest"
+  gem "minitest-mock"
+  gem "rake", "~> 13.0"
+end
