@@ -1,4 +1,5 @@
 require_relative "../../test_helper"
+require "shellwords"
 
 class NukeTest < Minitest::Test
   def run_nuke(dest, config, system_result: true)
@@ -50,5 +51,49 @@ class NukeTest < Minitest::Test
     sys_calls, = run_nuke("prod", config, system_result: false)
 
     assert(sys_calls.any? { |c| c.first == "ssh" && c.last.include?("docker rm -f") })
+  end
+
+  def test_aborts_without_running_anything_when_not_confirmed
+    cmd = Manifold::Commands::Nuke.new
+    cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new(ask: ["no"]))
+    sys_calls = []
+    with_tmp_root do
+      build_config(dest: "prod", database: "local", storage: "local").write
+      cmd.stub(:system, ->(*args) { sys_calls << args; true }) do
+        cmd.stub(:ssh_capture, ->(*) { "" }) do
+          assert_raises(SystemExit) { capture_io { cmd.call(destination: "prod") } }
+        end
+      end
+    end
+    assert_empty sys_calls
+  end
+
+  def test_remote_cleanup_escapes_destination
+    config = build_config(dest: "ev;il", database: "local", storage: "local")
+    sys_calls, = run_nuke("ev;il", config)
+    remote = sys_calls.select { |c| c.first == "ssh" }.map(&:last).join("\n")
+
+    refute_includes remote, "manifold-ev;il-db"
+    assert_includes remote, Shellwords.escape("manifold-ev;il-db")
+  end
+
+  def test_removes_both_namespaced_and_legacy_uploads_volumes
+    config = build_config(dest: "prod", database: "local", storage: "local")
+    sys_calls, = run_nuke("prod", config)
+    remote = sys_calls.select { |c| c.first == "ssh" }.map(&:last).join("\n")
+
+    assert_includes remote, "docker volume rm manifold-prod-uploads prod-uploads"
+  end
+
+  # Data dirs are removed by explicit accessory name, never a prefix glob, so a
+  # sibling destination (e.g. staging vs staging-eu) can never be caught.
+  def test_data_directory_removal_is_explicit_not_globbed
+    config = build_config(dest: "prod", database: "local", storage: "local")
+    sys_calls, = run_nuke("prod", config)
+    remote = sys_calls.select { |c| c.first == "ssh" }.map(&:last).join("\n")
+
+    refute_includes remote, "manifold-prod-*"
+    assert_includes remote, "manifold-prod-db"
+    assert_includes remote, "manifold-prod-client"
   end
 end

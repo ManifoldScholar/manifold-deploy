@@ -85,6 +85,22 @@ class ImportTest < Minitest::Test
     assert(calls.any? { |c| c.include?("psql -U manifold -d manifold_production -v ON_ERROR_STOP=1 < /tmp/stage/dump.sql") })
   end
 
+  # -- local file restore ----------------------------------------------------
+
+  def test_restore_local_files_targets_config_volume
+    @cmd.instance_variable_set(:@config, build_config(dest: "prod", storage: "local"))
+    @cmd.instance_variable_set(:@host, "host")
+    @cmd.instance_variable_set(:@ssh_user, "deployer")
+    @cmd.instance_variable_set(:@stage, "/tmp/stage")
+
+    calls = []
+    @cmd.stub(:ssh_run, ->(_h, _u, c) { calls << c; true }) do
+      capture_io { @cmd.send(:restore_local_files) }
+    end
+
+    assert(calls.any? { |c| c.include?("-v manifold-prod-uploads:/dest") })
+  end
+
   # -- confirmation gate -----------------------------------------------------
 
   def test_confirm_requires_literal_yes

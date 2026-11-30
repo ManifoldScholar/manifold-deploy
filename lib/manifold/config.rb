@@ -170,6 +170,10 @@ module Manifold
     def effective_domain = ssl_disabled? ? server_ip : domain
     def client_url = ssl_disabled? ? "http://#{server_ip}" : "https://#{domain}"
 
+    # Preserved from an existing deploy file if present, so established
+    # destinations keep their original volume; new ones get the namespaced name.
+    def uploads_volume_name = @uploads_volume_name || "manifold-#{dest}-uploads"
+
     # [host, ssh_user, dest] — ssh_user comes from the committed base.
     # @return [Array(String, String, String)]
     def host
@@ -267,6 +271,7 @@ module Manifold
         self.s3_force_path_style = env[:S3_FORCE_PATH_STYLE] == "true"
       else
         self.storage = "local"
+        @uploads_volume_name = @override.dig(:servers, :web, :options, :volume)&.split(":")&.first
       end
     end
 
@@ -452,7 +457,7 @@ module Manifold
       'bash -c "bin/ensure-bucket && bin/ensure-db && bin/rails manifold:upgrade && exec bin/puma -C config/puma.rb"'
     end
 
-    def uploads_volume = "#{dest}-uploads:/srv/app/public/system"
+    def uploads_volume = "#{uploads_volume_name}:/srv/app/public/system"
 
     # --- secrets serialization ----------------------------------------------
 
