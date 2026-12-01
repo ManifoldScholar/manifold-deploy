@@ -59,6 +59,25 @@ class ConfigureTest < Minitest::Test
     assert_equal "SECRETKEY", config.s3_secret_access_key
   end
 
+  def test_fresh_seaweedfs_storage_wizard
+    @cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new(
+      ask: ["203.0.113.9", "m.example.com", "v10"],
+      select: %w[prebuilt local 17 seaweedfs],
+      yes: [true]
+    ))
+
+    config = nil
+    with_tmp_root do
+      capture_io { @cmd.call(destination: "prod") }
+      config = Manifold::Config.load("prod")
+    end
+
+    assert config.seaweedfs_storage?
+    assert config.to_override[:accessories].key?(:storage)
+    refute_empty config.s3_access_key_id
+    refute_empty config.s3_secret_access_key
+  end
+
   def test_editing_legacy_minio_destination_preserves_backend
     @cmd.instance_variable_set(:@prompt, Manifold::FakePrompt.new(
       ask: ["203.0.113.5", "m.example.com", "v10"],

@@ -51,10 +51,10 @@ module Manifold
 
         require_secret!("POSTGRES_PASSWORD")   if @config.local_database?
         require_secret!("RAILS_DB_PASS")       if @config.external_database?
-        require_secret!("MINIO_ROOT_USER")     if @config.minio_storage?
-        require_secret!("MINIO_ROOT_PASSWORD") if @config.minio_storage?
-        require_secret!("S3_ACCESS_KEY_ID")    if @config.s3_storage?
-        require_secret!("S3_SECRET_ACCESS_KEY") if @config.s3_storage?
+        require_secret!("MINIO_ROOT_USER")      if @config.minio_storage?
+        require_secret!("MINIO_ROOT_PASSWORD")  if @config.minio_storage?
+        require_secret!("S3_ACCESS_KEY_ID")     if @config.s3_storage? || @config.seaweedfs_storage?
+        require_secret!("S3_SECRET_ACCESS_KEY") if @config.s3_storage? || @config.seaweedfs_storage?
       end
 
       def confirm!
@@ -309,8 +309,10 @@ module Manifold
         #
         # DO Spaces (and most S3-compatible services) don't honor bucket
         # policies set via PutBucketPolicy, so we make uploaded objects
-        # publicly readable via per-object ACL instead. Only store/ is
-        # public; cache/ is Shrine's intermediate/temp storage.
+        # publicly readable via per-object ACL instead. SeaweedFS serves public
+        # reads through its anonymous identity, so it takes no ACL. Only store/
+        # is public; cache/ is Shrine's intermediate/temp storage.
+        store_attr = @config.seaweedfs_storage? ? "" : '--attr "X-Amz-Acl=public-read" '
         ssh_or_abort! <<~BASH
           docker run --rm --network kamal \
             --entrypoint sh \
@@ -322,7 +324,7 @@ module Manifold
               mc alias set dst #{endpoint} "$MC_AK" "$MC_SK"
               mc rm --recursive --force dst/#{bucket}/store/ >/dev/null 2>&1 || true
               mc rm --recursive --force dst/#{bucket}/cache/ >/dev/null 2>&1 || true
-              mc mirror --attr "X-Amz-Acl=public-read" --exclude "cache/**" /src dst/#{bucket}/store/
+              mc mirror #{store_attr}--exclude "cache/**" /src dst/#{bucket}/store/
               if [ -d /src/cache ] && [ "$(ls -A /src/cache 2>/dev/null)" ]; then
                 mc mirror /src/cache dst/#{bucket}/cache/
               fi
@@ -337,6 +339,12 @@ module Manifold
             @secrets["MINIO_ROOT_USER"],
             @secrets["MINIO_ROOT_PASSWORD"]
           ]
+        elsif @config.seaweedfs_storage?
+          [
+            "http://#{@config.svc}-storage:8333",
+            @secrets["S3_ACCESS_KEY_ID"],
+            @secrets["S3_SECRET_ACCESS_KEY"]
+          ]
         else
           [
             @config.s3_endpoint,
@@ -347,7 +355,7 @@ module Manifold
       end
 
       def s3_bucket
-        @config.minio_storage? ? "#{@config.svc}-storage" : @config.s3_bucket
+        @config.accessory_storage? ? "#{@config.svc}-storage" : @config.s3_bucket
       end
 
       # -- misc ---------------------------------------------------------------

@@ -1,591 +1,350 @@
 # Manifold Self-Hosted Deployment
 
-This repository is a deployment template for running Manifold on your own server using [Kamal 2](https://kamal-deploy.org/). 
-Kamal is a deployment tool that orchestrates Docker containers on remote servers via SSH, providing zero-downtime 
-deploys, rolling restarts, and accessory service management without requiring Kubernetes or other complex 
-infrastructure. Clone this repository to generate customizable Kamal deploy configuration. It contains:
+This repository serves as a template and CLI tool for deploying [Manifold](https://manifoldapp.org) ([Github](https://github.com/ManifoldScholar/manifold)) on a single VM using [Kamal 2](https://kamal-deploy.org/).
 
-- A **git submodule** pointing to the Manifold source code (pinned to a specific commit)
-- Scripts for generating **Kamal configuration** that builds Docker images from the submodule and deploys them to a single VM
-- A **local Docker registry** on the server, so you don't need a Docker Hub or GHCR account
+## Overview
 
-Manifold is a twelve factor application. The source code and service images are immutable — configuration is provided 
-via environment variables, and persistent state is limited to two areas: **asset storage** and the **database**. Asset 
-storage can be handled by the API container's local filesystem (bind-mounted volume), a self-hosted MinIO container 
-(S3-compatible object storage), or an external S3-compatible cloud service (AWS S3, DigitalOcean Spaces, Cloudflare R2, 
-etc.). The database can run as a PostgreSQL container managed by Kamal, or you can connect to an external managed 
-database service
+**Kamal** is a deployment tool by [37 Signals](https://37signals.com/) that orchestrates Docker containers on remote servers via SSH, providing zero-downtime deploys, rolling restarts, and accessory service management without unnecessary complexity.
 
-A **destination** is a single deployment instance (e.g. `production`, `staging`). Each destination runs its application 
-containers on a server and can optionally use local or external services for the database and storage. By default, 
-everything runs on one machine with no managed services required. Multiple destinations can share a single server — each 
-gets its own isolated set of containers, volumes, and data directories.
+Manifold is a twelve-factor application: the images are immutable, configuration comes entirely from environment variables, and the only persistent state is the **database** and **asset storage**. Everything else can be destroyed and redeployed.
 
-## Architecture
+Since Manifold version 9, Kamal is the primary supported deployment mechanism.
 
-Kamal deploys containers per destination, all connected over a shared Docker network (`kamal`):
+## Features
 
-| Container                      | Role                              | Image Source              | Managed as           |
-|--------------------------------|-----------------------------------|---------------------------|----------------------|
-| `manifold-web-<dest>-<hash>`   | Rails API server (primary)        | `manifold/api`            | Server role (web)    |
-| `manifold-worker-<dest>-<hash>`| Background job processor (GoodJob)| `manifold/api`            | Server role (worker) |
-| `manifold-<dest>-client`       | Client / SSR frontend             | `manifold/client`         | Accessory            |
-| `manifold-<dest>-db`           | PostgreSQL 15 database            | `postgres:15-alpine`      | Optional Accessory   |
-| `manifold-<dest>-storage`      | MinIO S3-compatible object store  | `minio/minio`             | Optional Accessory   |
-
-The Rails API and worker are **server roles**, which means they share the same Docker image and are deployed together 
-with zero downtime by `kamal deploy`. The client runs as an **accessory** with per-destination container names so 
-multiple destinations can coexist on one host. When using a local database, a PostgreSQL container is also deployed as 
-an accessory; with an external database, no database container is needed.
-
-While the configuration supports running multiple Manifold instances on a single server (e.g. `production` and `staging` 
-sharing one VM), this is generally not advisable for production deployments due to resource contention and blast radius 
-concerns.
-
-### Database
-
-By default, the database runs as a **local PostgreSQL 15 container** (`manifold-<dest>-db`) deployed as an accessory.
-
-Manifold uses two databases on the same PostgreSQL cluster:
-- **Primary database** (`manifold_production`) — application data
-- **Cache database** (`manifold_production_cache`) — Rails cache store
-
-Both the API and worker containers connect to the database over the Docker network.
-
-Alternatively, you can configure an **external managed database** (e.g. AWS RDS, DigitalOcean Managed PostgreSQL, Azure 
-Database). When using an external database, no PostgreSQL container is deployed. The configure wizard will prompt for 
-connection details and credentials.
-
-### Storage
-
-By default, uploaded files are stored on the **local filesystem** (in a bind-mounted Docker volume). This keeps the 
-deployment simple — no S3 or MinIO needed. The client proxies `/system` requests to the API, which serves files via 
-`RAILS_SERVE_STATIC_FILES`.
-
-If you prefer S3-compatible object storage, the configure wizard offers two options:
-- **MinIO** — a self-hosted S3-compatible server deployed as an additional accessory container (`manifold-<dest>-storage`), with kamal-proxy routing `/<dest>-storage/*` requests directly to it
-- **S3** — an external S3-compatible service (AWS S3, DigitalOcean Spaces, Cloudflare R2, etc.) with no additional containers needed
-
-### Request routing
-
-kamal-proxy handles incoming HTTPS traffic and routes requests by path:
-
-- `/api/*` requests go to the **API** container
-- All other requests go to the **client** container (SSR frontend)
-
-The client also proxies `/system` (uploaded assets) and `/api/proxy` paths to the API internally.
+- User-friendly CLI wizard to create Kamal configurations and secrets
+- Support for managed or local (accessory) Postgres databases
+- Support for cloud (S3) or local asset storage
+- Automatic SSL certificate generation (via [Kamal Proxy](https://github.com/basecamp/kamal-proxy) and [Let's Encrypt](https://letsencrypt.org/))
+- Easy reconfiguration, redeployment, log access, and server access.
 
 ## Prerequisites
 
-- **Ruby** (3.0 or newer) and **Bundler** installed on your local machine (required for the `bin/deploy` CLI)
-  - Install Ruby via [ruby-lang.org](https://www.ruby-lang.org/en/documentation/installation/) or a version manager like [rbenv](https://github.com/rbenv/rbenv) or [asdf](https://asdf-vm.com/)
-  - Bundler comes with modern Ruby installations, or install with `gem install bundler`
-- **A server** running a supported Linux distribution (Ubuntu 22.04+ recommended) with:
-  - At least 4 GB RAM (8 GB recommended)
-  - At least 2 vCPUs
-  - At least 40 GB SSD storage
-  - SSH access as `root`, **or** a non-root user set up for Docker (see [Deploying as a non-root user](#deploying-as-a-non-root-user))
-  - Ports 80 and 443 open to the internet
-- **A domain name** (optional but recommended) with a DNS A record pointing to your server's IP address. Without a domain, the server is accessible via its IP address with SSL disabled.
-- **Docker** installed on your local machine (where you run Kamal from)
+- **Ruby ≥ 3.2** and Bundler on your local machine (to run the `bin/deploy` CLI).
+- A **server** (bare-metal or VM) running a recent Linux distribution (Ubuntu 22.04+ recommended) with:
+  - At least **4 GB RAM** (8 GB recommended).
+  - **2 vCPUs**.
+  - At least **40 GB SSD** persistent storage.
+  - **Ports 80 and 443 open** to the internet (required for HTTPS and Let's Encrypt).
+  - SSH access as `root`, or a non-root user set up for Docker (see [Deploying as a non-root user](#deploying-as-a-non-root-user)). Kamal installs Docker on first setup, if needed.
+- A **domain name** pointing at the server's IP (optional, but required for HTTPS/SSL - strongly recommended for production use).
+- Local `git`, `ssh`, and `scp` clients.
 
 ## Quick Start
 
-### 1. Clone this repository
+### 1. Clone this repository to your local workstation
 
 ```bash
-git clone --recurse-submodules https://github.com/ManifoldScholar/manifold-deploy-example.git
-cd manifold-deploy-example
+git clone https://github.com/ManifoldScholar/manifold-deploy.git manifold-deploy
+
+cd manifold-deploy
 ```
 
-If you already cloned without `--recurse-submodules`:
-
-```bash
-git submodule update --init
-```
-
-### 2. Install dependencies
-
-Install the required Ruby gems:
+### 2. Install the required Ruby gems
 
 ```bash
 bundle install
 ```
 
-This installs Kamal 2 and the CLI dependencies needed to run `bin/deploy`.
-
-### 3. Configure your deployment
-
-The configure wizard generates your instance configuration and secrets:
+### 3. Run the deployment configuration tool
 
 ```bash
 bin/deploy configure
 ```
 
-It will prompt you for:
+This command launches an interactive wizard that asks about your server and how you want Manifold to run, then writes the deployment config and secrets for your installation.
 
-| Setting | Default | Notes |
-|---------|---------|-------|
-| Destination name | `production` | e.g. `production`, `staging` |
-| Server IP address | (required) | Your server's public IPv4 address |
-| Domain name | (blank = use IP) | If blank, SSL is disabled |
-| Server architecture | `amd64` | `amd64` or `arm64` |
-| Database | `local` | `local` (container) or `external` (managed) |
-| Storage backend | `local` | `local` (filesystem), `minio` (self-hosted), or `s3` (external) |
-| Auto-generate secrets | `y` | Generates random keys and passwords |
+**NOTE**: `Destination` is the unique name of your deployment configuration. It is referred to throughout this document when required as an argument for CLI commands as `<dest>`. You can create and manage multiple Manifold installations by giving them each a unique destination name.
 
-This creates two files:
-- `config/deploy.<dest>.yml` — destination config (deep-merges on top of `deploy.yml`)
-- `.kamal/secrets.<dest>` — secrets file
+| Prompt | Default | Notes |
+| --- | --- | --- |
+| Destination name | `production` | Names this instance (e.g. `production`, `staging`). Enter the name of an existing destination to edit it. |
+| Server IPv4 address | (required) | Your server's public IP address. |
+| Domain name | (blank) | The domain name that is configured in DNS to point to your server. If blank, Manifold will be available at the IP address, but SSL will be disabled. |
+| Image source | `prebuilt` | Whether to use official images (`prebuilt`) or build Manifold yourself (`build`). Using official images is typically recommended. |
+| Manifold version | `v10` | Prebuilt only. A major (`v10`), minor (`v10.0`), or exact (`v10.0.0`) Manifold version to deploy. |
+| Server architecture | `amd64` | Build only. `amd64` or `arm64`, matching your server. |
+| Database | `local` | `local` runs a Postgres container; `external` connects to a managed database (prompts for host, port, user, name, password). |
+| PostgreSQL version | `17` | Local DB only. Pick a major version. On reconfigure you may move up but never down. |
+| Storage backend | `local` | `local` filesystem, `seaweedfs` (self-hosted S3 accessory), or `s3` (external). |
+| Auto-generate secrets | `yes` | Generates cryptographically random keys and local-DB passwords for you. |
 
-Both are gitignored, so your instance configuration stays out of version control. You can re-run `bin/deploy configure -d <dest>` at any time to regenerate them (existing secrets are preserved).
+When you're done, the tool creates your deployment configuration and associated secrets: `config/deploy.<dest>.yml` and `.kamal/secrets.<dest>`.
 
-### 4. Deploy
+Re-run the tool at any time to edit a destination (`bin/deploy configure -d <dest>`); existing secrets are preserved.
 
-All Kamal commands use `-d <destination>` to select your configuration:
+**Read the summary it prints at the end, which flags any external dependencies you must prepare before deploying (e.g. creating an external database).**
+
+### 4. Deploy Manifold
 
 ```bash
+kamal setup -d <dest>
+```
+
+`kamal setup` installs Docker on the server (if necessary), then deploys the application. The first deployment runs database setup and upgrades before the application starts; it will likely take several minutes. Wait until it's finished.
+
+### 5. Create an administrator user
+
+```bash
+bin/deploy admin -d <dest>
+```
+
+This command will output a randomly-generated password for this user. Record it in a password manager.
+
+### 6. Launch Manifold
+
+After the first deployment is complete, visit your domain (or `http://<server-ip>`) in a browser and log in with the admin credentials you created above.
+
+## Subsequent Deployments
+
+If you make changes and need to re-deploy, simply use:
+
+```bash
+kamal deploy -d <dest>
+```
+
+## CLI Commands
+
+There are 2 tools at your disposal for managing and interacting with your Manifold instance.
+
+`bin/deploy` offers a number of convenient commands to update, import, destroy, or shell into your Manifold installation.
+
+`kamal` is the underlying deployment mechanism. Use it directly to deploy changes. See [Kamal's documentation](https://kamal-deploy.org/docs/commands/view-all-commands/) for more details.
+
+### `bin/deploy`
+
+| Command | Description |
+| --- | --- |
+| `configure` | Interactive wizard. Prompts for server, domain, image source, database, and storage, then writes the destination's config and secrets. |
+| `admin -d <dest>` | Create an admin user on the remote instance (prompts for email and name; a temporary password is assigned automatically). |
+| `status -d <dest>` | Show containers, volumes, disk usage, and proxy status for the destination. |
+| `logs <container> -d <dest>` | Tail a container's logs. `<container>` is one of `api`, `worker`, `client`, `db`, `storage`, `proxy`. Defaults to `--tail 100 -f`; append Docker log flags to override. |
+| `remote -d <dest> <cmd>` | Run an arbitrary command on the server over SSH. |
+| `import <backup.tar> -d <dest>` | Restore a v8 backup tar. **Careful!** This **destroys and replaces** the destination's database and uploaded files. This is irreversibly destructive. |
+| `nuke -d <dest>` | Permanently destroy a destination: containers, volumes, and data. **Careful!** This is irreversibly destructive. |
+
+Run `bin/deploy --help` for the full list, or `bin/deploy <command> --help` for usage.
+
+### `kamal`
+
+| Command | Description |
+| --- | --- |
+| `kamal setup -d <dest>` | First-time provisioning (installs Docker) and deploy. |
+| `kamal deploy -d <dest>` | Routine zero-downtime redeploy. |
+| `kamal app logs -d <dest>` | Raw app logs (see `bin/deploy logs` for a friendlier wrapper). |
+| `kamal console -d <dest>` | Rails console in the `api` container. |
+| `kamal shell -d <dest>` | Bash shell in the `api` container. |
+| `kamal logs-{api\|client\|worker}` | Convenience access to logs in the named container. |
+
+See [Kamal's documentation](https://kamal-deploy.org/docs/commands/view-all-commands/) for more.
+
+## Architecture
+
+### Containers
+
+Kamal builds and manages the **API image**; everything else runs as a Kamal *accessory* on the same Docker network (`kamal`), reachable by container name.
+
+| Container | Role | Notes |
+| --- | --- | --- |
+| API (`web` role) | Rails API | Terminates `/api/*`. On boot runs DB setup + `manifold:upgrade`, then Puma — migrations happen automatically on deploy. |
+| Worker (`worker` role) | Background jobs | Same image as the API; runs GoodJob. Deployed together with the API, zero-downtime. |
+| `manifold-<dest>-client` | SSR client (accessory) | Serves all non-`/api` routes. Internally proxies `/system` (uploads) and `/api/proxy` back to the API. |
+| `manifold-<dest>-db` | PostgreSQL (accessory) | Only present when database = **local**. Runs `pgautoupgrade`; the major version is chosen in the wizard. |
+| `manifold-<dest>-storage` | SeaweedFS (accessory) | Present when storage = **seaweedfs**. S3-compatible, proxied at `/{svc}-storage/*`. |
+| `kamal-proxy` | TLS + routing | Terminates HTTPS, provisions Let's Encrypt certs, routes `/api/*` → API, everything else → client. Shared across destinations. |
+
+The API and worker are Kamal **server roles** (Kamal-managed container names, versioned per deploy); identify them by role (`web`/`worker`) rather than a fixed name — e.g. `bin/deploy logs api` / `logs worker`. The client, db, and storage are **accessories** with stable per-destination names.
+
+### Database
+
+Two Postgres databases per destination: `<name>` (primary) and `<name>_cache`.
+
+- **Local** — a [`pgautoupgrade`](https://github.com/pgautoupgrade/docker-pgautoupgrade) accessory with a persistent data directory, created and initialized automatically on deploy.
+  - If you upgrade the PostgreSQL version, `pgautoupgrade` runs `pg_upgrade` in place on the next deployment. The database server will be offline while the upgrade is in progress, plan for downtime.
+  - While problems are unlikely, it is strongly recommeded you **back up your database before an upgrade** to prevent irreversible data loss.
+- **External** — a managed/existing Postgres you supply by host/port/user/name. You must create both the primary and cache databases yourself before the first deploy — see [Using an external database](#using-an-external-database).
+
+### Storage
+
+Where uploaded files (images, resources, assets) live:
+
+- **Local** — a Docker volume (`manifold-<dest>-uploads`) mounted at `/srv/app/public/system` on the API and worker.
+- **SeaweedFS** — a self-hosted, S3-compatible object-storage accessory (`manifold-<dest>-storage`), served through kamal-proxy at `/{svc}-storage/*`. Credentials are generated for you; public asset reads work out of the box via SeaweedFS's anonymous-read identity.
+- **S3** — any external S3-compatible bucket (AWS, DigitalOcean Spaces, Cloudflare R2, etc.). You supply endpoint, region, bucket, and credentials.
+
+**NOTE:** MinIO, previously a self-hosted S3-compatible option, has ceased development of their open source images, and we have removed it as a storage option. Existing installations using MinIO can continue to use it, but it is unsupported. We recommend migrating to a different storage option, such as SeaweedFS.
+
+### Images
+
+By default, prebuilt API and client images are pulled from GitHub Container Registry (`ghcr.io/manifoldscholar/...`), pinned to a version you choose (e.g. `v10`). Choosing **build** instead compiles images from the `manifold/` submodule at deploy time — use only for advanced/customized builds.
+
+### Multiple destinations
+
+Several destinations can share one server; each gets isolated containers, volumes, and data prefixed `manifold-<dest>-`, and all share the same `kamal-proxy` and Docker network.
+
+```bash
+bin/deploy configure -d production
+bin/deploy configure -d staging
 kamal setup -d production
+kamal setup -d staging
 ```
 
-This will:
-- Install Docker on your server (if not already present)
-- Start kamal-proxy (handles HTTPS via Let's Encrypt)
-- Start a local Docker registry on the server
-- Build the API and client images (the client is built by the `.kamal/hooks/pre-build` hook)
-- Deploy all containers
-- Automatically create the database, run migrations, seed data, and run upgrade tasks
+Running production and staging on the same VM is possible but generally discouraged for production, due to resource contention and a shared blast radius.
 
-The first deploy takes a few minutes while the database schema is loaded and initial data is seeded. Subsequent deploys are much faster.
+### Files per destination
 
-### 5. Create an admin user
+The wizard generates two **gitignored** files per destination that deep-merge on top of the committed `config/deploy.yml` base:
 
-```bash
-bin/deploy admin -d production
-```
+- `config/deploy.<dest>.yml` — Kamal config overrides.
+- `.kamal/secrets.<dest>` — secret values.
 
-You'll be prompted for an email, first name, and last name. A temporary password will be assigned automatically.
-
-### 6. Verify
-
-Visit `https://your-domain.com` and log in with the admin account you just created.
+Re-running `configure` regenerates these from your answers, so do not hand-edit the destination file; put persistent manual overrides in `config/deploy.yml`.
 
 ## Deploying as a non-root user
 
-By default this template connects as `root` (`ssh.user: root` in
-`config/deploy.yml`). To deploy as a regular user instead, set the SSH user in
-`config/deploy.yml`:
+By default this template connects as `root`. To deploy as a regular user, set the SSH user in the committed base config (`config/deploy.yml`), **not** the destination file — the destination file is regenerated on every `configure` run and would discard the change:
 
 ```yaml
 ssh:
   user: deploy
 ```
 
-> Set this in `config/deploy.yml`, not in a destination file. The destination
-> file (`config/deploy.<dest>.yml`) is regenerated every time you run
-> `bin/deploy configure`, which would discard an `ssh:` block added there.
+On the server, that user must:
 
-For this to work, on the server:
+- Have **Docker already installed**. When Docker is present, Kamal runs every command directly as the SSH user and never needs `sudo`. (Letting Kamal install Docker during `kamal setup` instead requires passwordless `sudo`, which is out of scope here.)
+- Be in the **`docker` group**, so it can run Docker without `sudo`. Verify with `docker ps` over SSH as that user.
 
-- **Docker must already be installed.** When Docker exists, Kamal runs every
-  command directly as your SSH user and never needs `sudo`. (If you let Kamal
-  install Docker during `kamal setup`, the user instead needs passwordless
-  `sudo` — provisioning that is outside the scope of this guide.)
-- **The user must be in the `docker` group** so it can run Docker without
-  `sudo`. Verify with `docker ps` over an SSH session as that user.
+> **Security note:** the `docker` group is root-equivalent — any member can start a container that mounts the host filesystem as root. A non-root SSH user keeps you from operating as root directly, but is not a meaningful privilege reduction on its own. Treat docker-group access as you would root.
 
-> **Security note:** the `docker` group is root-equivalent — any member can
-> start a container that mounts the host filesystem as root. Using a non-root
-> SSH user keeps you from operating as root directly, but it is not a
-> meaningful privilege reduction on its own. Treat docker-group access as you
-> would root.
+## Using an external database
 
-## Routine Deployments
+When you select `external` in the wizard, no Postgres container is deployed and you supply the connection details. **The deploy does not create the databases for you.**
 
-When you want to redeploy after a Manifold update or configuration change:
-
-```bash
-kamal deploy -d production
-```
-
-This does a zero-downtime deploy of the API and worker (both server roles). The `post-deploy` hook automatically restarts the client accessory so it picks up the latest image.
-
-The API container automatically runs migrations and upgrade tasks on startup, so no separate release command is needed.
-
-## Updating Manifold
-
-To update to a newer version of Manifold:
-
-```bash
-# Pull the latest from the main branch
-cd manifold
-git pull origin main
-cd ..
-
-# Commit the submodule pointer update
-git add manifold
-git commit -m "Update Manifold to $(git -C manifold rev-parse --short HEAD)"
-
-# Deploy the new version
-kamal deploy -d production
-```
-
-To pin to a specific release tag:
-
-```bash
-cd manifold
-git fetch --tags
-git checkout v9.0.0  # or whatever version
-cd ..
-git add manifold
-git commit -m "Pin Manifold to v9.0.0"
-```
-
-## Helper Commands
-
-The `bin/deploy` CLI provides commands for common remote operations. All require `-d <destination>`.
-
-| Command                | Description                                        |
-|------------------------|----------------------------------------------------|
-| `bin/deploy configure`     | Interactive wizard to generate config and secrets  |
-| `bin/deploy admin`     | Create an admin user (prompts for email/name)      |
-| `bin/deploy status`    | Show containers, volumes, and disk usage           |
-| `bin/deploy logs`      | Tail logs from any container                       |
-| `bin/deploy remote`    | Run an arbitrary command on the server via SSH     |
-| `bin/deploy import`    | Import a v8 backup tar into a destination (replaces DB and files) |
-| `bin/deploy nuke`      | Completely remove a deployment (containers, volumes, data) |
-
-Run `bin/deploy --help` for a list of all commands, or `bin/deploy <command> --help` for usage details.
-
-### Examples
-
-```bash
-# Create an admin user
-bin/deploy admin -d production
-
-# Check what's running
-bin/deploy status -d production
-
-# Tail API logs
-bin/deploy logs -d production api
-
-# Tail client logs
-bin/deploy logs -d production client
-
-# Tail worker logs
-bin/deploy logs -d production worker
-
-# Run a command on the server
-bin/deploy remote -d production "docker stats --no-stream"
-
-# Import a v8 backup tar into an existing destination
-bin/deploy import -d production ./manifold-backup-YYYY-MM-DD.tar
-
-# Completely remove a deployment and start over
-bin/deploy nuke -d production
-```
-
-## Configuration Reference
-
-### File layout
-
-```
-Gemfile                              # Ruby dependencies (dry-cli, tty-prompt, lipgloss, kamal)
-bin/deploy                           # CLI entrypoint — run bin/deploy --help
-lib/manifold/                        # CLI library code (commands, config, UI, templates)
-config/deploy.yml                    # Base config (tracked) — do not edit
-config/deploy.<dest>.yml             # Your instance overrides (generated by bin/deploy configure)
-.kamal/secrets.<dest>                # Your secrets (generated by bin/deploy configure)
-.kamal/hooks/pre-build               # Builds the client image before each deploy
-.kamal/hooks/post-deploy             # Restarts the client accessory after each deploy
-```
-
-All Kamal commands require `-d <destination>` to load your instance config:
-
-```bash
-kamal <command> -d production
-```
-
-### Destination override file
-
-The destination file (`config/deploy.<dest>.yml`) is generated by `bin/deploy configure` and deep-merges on top of `deploy.yml`. It sets:
-
-- **Server IP** — for the primary service and all accessories
-- **Domain and URLs** — for the proxy, client env, and API env
-- **Container naming** — per-destination names (e.g. `manifold-production-db`) so multiple destinations can share a host
-- **Database configuration** — local container or external managed database
-- **Storage configuration** — local filesystem, MinIO accessory, or external S3
-- **Architecture** — if the server is `arm64`
-
-Everything else (builder config, env var defaults, base accessory definitions, registry settings) is inherited from the base.
-
-### Builder
-
-The `builder` section in the base config tells Kamal how to build the API Docker image:
-
-```yaml
-builder:
-  arch: amd64
-  context: ./manifold/api       # Build context is the API subdirectory
-  dockerfile: ./manifold/api/Dockerfile
-  target: production            # Multi-stage build target
-```
-
-The client image is built separately by the `.kamal/hooks/pre-build` hook using the same pattern (`manifold/client/Dockerfile`, `production` target). The pre-build hook also pushes the client image to the local registry and pre-pulls it on the server so it's available when accessories boot (after the registry tunnel closes).
-
-### Proxy and routing
-
-kamal-proxy terminates TLS (via Let's Encrypt) and routes by path:
-
-- The **API** (server role) handles `/api/*` requests on port 3011, configured via `path_prefixes: ["/api"]` and `strip_path_prefix: false` (the full `/api/...` path is forwarded to Rails)
-- The **client** accessory handles all other requests on port 3010
-
-With **local storage**, uploaded assets are served by Rails (via `RAILS_SERVE_STATIC_FILES`) and proxied through the client's `/system` route.
-
-With **MinIO storage**, an additional route sends `/manifold-<dest>-storage/*` requests directly to MinIO on port 9000.
-
-### Environment variables — Client
-
-| Variable                       | Value                              | Notes                                      |
-|--------------------------------|------------------------------------|--------------------------------------------|
-| `NODE_ENV`                     | `production`                       | Fixed                                      |
-| `SSL_ENABLED`                  | `true`                             | kamal-proxy handles TLS                    |
-| `DOMAIN`                       | Your domain                        | Overridden in destination file             |
-| `CLIENT_SERVER_PORT`           | `3010`                             | Port the SSR server listens on             |
-| `CLIENT_URL`                   | `https://your-domain`              | Overridden in destination file             |
-| `CLIENT_BROWSER_API_URL`       | `https://your-domain`              | Overridden in destination file             |
-| `CLIENT_BROWSER_API_CABLE_URL` | `https://your-domain`              | Overridden in destination file             |
-| `CLIENT_SERVER_API_URL`        | `http://manifold-<dest>-api:3011`  | Internal API URL over Docker network       |
-| `CLIENT_SERVER_PROXIES`        | `true`                             | Client proxies `/system` and `/api/proxy`  |
-
-### Environment variables — API and Worker
-
-| Variable                  | Value                              | Notes                                      |
-|---------------------------|------------------------------------|--------------------------------------------|
-| `RAILS_ENV`              | `production`                        | Fixed                                      |
-| `RACK_ENV`               | `production`                        | Fixed                                      |
-| `API_PORT`               | `3011`                              | Internal port, not exposed to internet     |
-| `WORKER_COUNT`           | `2`                                 | Puma worker processes (API only)           |
-| `RAILS_MAX_THREADS`      | `20`                                | Threads per Puma worker (API only)         |
-| `MALLOC_ARENA_MAX`       | `2`                                 | Reduces Ruby memory fragmentation          |
-| `RAILS_DB_HOST`          | `manifold-<dest>-db` or external host | Local container or managed host         |
-| `RAILS_DB_USER`          | `manifold` or external user         | For local DB, matches `POSTGRES_USER`      |
-| `RAILS_DB_NAME`          | `manifold_production` or external name | Primary database                        |
-| `RAILS_CACHE_DB_HOST`    | `manifold-<dest>-db` or external host | Same cluster as primary                  |
-| `RAILS_CACHE_DB_NAME`    | `<RAILS_DB_NAME>_cache`             | Separate cache database on same cluster    |
-| `PGHOST`                 | `manifold-<dest>-db` or external host | Used by `psql` during schema loading     |
-| `PGUSER`                 | `manifold` or external user         | Used by `psql` during schema loading       |
-| `GOOD_JOB_PROBE_PORT`    | `7001`                              | Health probe port (worker only)            |
-
-The following are added by the configure wizard when **MinIO** or **S3** storage is selected:
-
-| Variable                                    | Value                                     | Notes                     |
-|---------------------------------------------|-------------------------------------------|---------------------------|
-| `MANIFOLD_SETTINGS_STORAGE_PRIMARY`         | `s3`                                      | Switches to S3 backend    |
-| `MANIFOLD_SETTINGS_STORAGE_PRIMARY_PREFIX`  | `store`                                   | S3 key prefix             |
-| `MANIFOLD_SETTINGS_STORAGE_CACHE_PREFIX`    | `cache`                                   | S3 cache prefix           |
-| `MANIFOLD_SETTINGS_STORAGE_TUS_PREFIX`      | `cache`                                   | S3 tus prefix             |
-| `S3_ENDPOINT`                               | Internal MinIO URL or external S3 URL     | Depends on storage type   |
-| `S3_FORCE_PATH_STYLE`                       | `true`                                    | `false` for AWS S3        |
-| `S3_REGION`                                 | `us-east-1` or user-supplied              | S3 region                 |
-| `UPLOAD_BUCKET`                             | Bucket name                               | MinIO or S3 bucket        |
-
-The following are added **only for MinIO**, since MinIO objects are proxied through kamal-proxy under the client domain at `/<dest>-storage/*` (external S3 serves assets directly from its endpoint, so these are not needed):
-
-| Variable                                    | Value                                     | Notes                     |
-|---------------------------------------------|-------------------------------------------|---------------------------|
-| `UPLOAD_CDN_HOST`                           | `https://your-domain`                     | Public URL for asset downloads |
-| `UPLOAD_USE_ASSET_CDN`                      | `true`                                    | Use CDN host for asset URLs |
-| `UPLOAD_MAPPED_HOST`                        | `https://your-domain`                     | Maps asset URLs through proxy |
-
-### Secrets
-
-| Secret                  | Description                                       | Derived from        |
-|-------------------------|---------------------------------------------------|---------------------|
-| `SECRET_KEY_BASE`       | Rails encryption key                              | —                   |
-| `RAILS_SECRET_KEY`      | Manifold secret key (alias)                       | `$SECRET_KEY_BASE`  |
-
-The following are added when **local database** is selected (default):
-
-| Secret                  | Description                                       | Derived from        |
-|-------------------------|---------------------------------------------------|---------------------|
-| `POSTGRES_PASSWORD`     | PostgreSQL container password                     | —                   |
-| `RAILS_DB_PASS`         | API database password                             | `$POSTGRES_PASSWORD` |
-| `RAILS_CACHE_DB_PASS`   | Cache database password                           | `$POSTGRES_PASSWORD` |
-| `PGPASSWORD`            | Used by `psql` during schema loading              | `$POSTGRES_PASSWORD` |
-
-The following are added when **external database** is selected:
-
-| Secret                  | Description                                       | Derived from        |
-|-------------------------|---------------------------------------------------|---------------------|
-| `RAILS_DB_PASS`         | Database password (prompted during configure)          | —                   |
-| `RAILS_CACHE_DB_PASS`   | Cache database password                           | `$RAILS_DB_PASS`   |
-| `PGPASSWORD`            | Used by `psql` during schema loading              | `$RAILS_DB_PASS`   |
-
-The following are added when **MinIO storage** is selected:
-
-| Secret                  | Description                                       | Derived from           |
-|-------------------------|---------------------------------------------------|------------------------|
-| `MINIO_ROOT_USER`       | MinIO admin username                              | Default: `manifold`    |
-| `MINIO_ROOT_PASSWORD`   | MinIO admin password                              | —                      |
-| `S3_ACCESS_KEY_ID`      | S3 access key for uploads                         | `$MINIO_ROOT_USER`    |
-| `S3_SECRET_ACCESS_KEY`  | S3 secret key for uploads                         | `$MINIO_ROOT_PASSWORD` |
-
-The following are added when **external S3 storage** is selected:
-
-| Secret                  | Description                                       | Derived from           |
-|-------------------------|---------------------------------------------------|------------------------|
-| `S3_ACCESS_KEY_ID`      | S3 access key (prompted during configure)              | —                      |
-| `S3_SECRET_ACCESS_KEY`  | S3 secret key (prompted during configure)              | —                      |
-
-## Useful Commands
-
-All commands require `-d production` (or your destination name).
-
-### Aliases
-
-The base config defines aliases for common operations:
-
-```bash
-kamal console -d production          # Rails console on the API container
-kamal shell -d production            # Bash shell on the API container
-kamal logs-api -d production         # API logs
-kamal logs-client -d production      # Client logs
-kamal logs-worker -d production      # Worker logs
-```
-
-### Other commands
-
-```bash
-# Check deployment status
-kamal app details -d production
-kamal accessory details client -d production
-
-# View database logs (local DB only)
-kamal accessory logs db -d production
-
-# Run a one-off Rails command
-kamal app exec -d production -r web "bin/rails runner 'puts Manifold::VERSION'"
-
-# Stop everything
-kamal app stop -d production
-
-# Remove everything (containers, volumes, and data)
-bin/deploy nuke -d production
-```
-
-## Data and Backups
-
-Persistent data lives on the server only when the corresponding service runs locally:
-
-| Data             | Location                                              | When it exists        |
-|------------------|-------------------------------------------------------|-----------------------|
-| Database         | `manifold-<dest>-db/data/`                            | Local DB only         |
-| Uploads (local)  | `<dest>-uploads` Docker volume                        | Local storage only    |
-| Uploads (MinIO)  | `manifold-<dest>-storage/data/`                       | MinIO only            |
-| Uploads (S3)     | External S3 bucket                                    | External S3 only      |
-
-To back up a **local** database (external databases should be backed up via your provider's tooling):
-
-```bash
-ssh <user>@your-server "docker exec manifold-production-db pg_dump -U manifold manifold_production" > backup.sql
-```
-
-### Importing a v8 backup
-
-If you are migrating from a legacy (v8 or earlier) Manifold installation, you can import the `.tar` backup produced by the [documented Manifold backup approach](https://manifoldscholar.github.io/manifold-docusaurus/docs/administering/backup_restore):
-
-```bash
-bin/deploy import -d production ./manifold-backup-YYYY-MM-DD.tar
-```
-
-The tar archive must contain `dump.sql` and an `uploads/` directory at the root (the standard v8 backup layout). The import command will:
-
-1. Upload the tar to a staging directory on the server and extract it.
-2. Stop the web and worker containers (accessories like `db` and `client` keep running).
-3. Drop and recreate the primary and cache databases, then load `dump.sql` into the primary database.
-4. Replace uploaded files in the destination's storage backend (local volume, MinIO accessory, or external S3) with the contents of `uploads/`.
-5. Boot the app. On startup, Rails runs pending migrations and `manifold:upgrade` to bring the schema and data up to date with the current (v9+) codebase.
-6. Reindex search.
-
-This **replaces** all database and file data for the destination — you will be asked to type `yes` to confirm before anything destructive runs. Run `bin/deploy configure -d <dest>` first if you have not yet configured the destination.
-
-Only v8 **filesystem** backups are supported as a source. If your v8 instance was already using S3 storage, copy the bucket contents directly to your new bucket instead.
-
-## Multiple Destinations
-
-You can deploy multiple Manifold instances to the same server. Each destination gets its own containers, volumes, and data directories:
-
-```bash
-bin/deploy configure                    # Creates config/deploy.production.yml
-bin/deploy configure -d staging         # Creates config/deploy.staging.yml
-
-kamal setup -d production
-kamal setup -d staging
-```
-
-Containers are named with per-destination prefixes (`manifold-production-db`, `manifold-staging-db`, etc.) so they don't conflict. All destinations share the same kamal-proxy instance and Docker network.
-
-## Using External Services
-
-The configure wizard (`bin/deploy configure`) natively supports both external databases and external S3 storage. Select `external` for the database prompt or `s3` for the storage prompt, and the wizard will collect the necessary connection details and credentials.
-
-**External database**: When you select `external`, the wizard prompts for host, port, user, and database name. No PostgreSQL container is deployed. The database password is stored in your secrets file.
-
-**Important**: The deploy does not create external databases. Rails bootstraps a new database by connecting to a `postgres` maintenance database, which is not always present on managed services — for example, DigitalOcean Managed PostgreSQL ships with `defaultdb` instead of `postgres`, and `rails db:create` will fail with `FATAL: database "postgres" does not exist`. Create both the primary database and its matching cache database on your cluster before your first deploy (e.g. via your provider's control panel or a `psql` session):
+Managed Postgres providers often omit the `postgres` maintenance database that Rails connects to when bootstrapping, so `rails db:create` fails (e.g. DigitalOcean ships `defaultdb`, not `postgres`, and you'll see `FATAL: database "postgres" does not exist`). Create **both** databases on your cluster before the first deploy — the cache database must be named `<db_name>_cache`:
 
 ```sql
 CREATE DATABASE manifold_production;
 CREATE DATABASE manifold_production_cache;
 ```
 
-The cache database is expected to be named `<db_name>_cache`.
+Also confirm the managed cluster allows connections from your server's IP. The same applies to **external S3 storage**: the bucket and credentials must exist before deploy; the wizard only records them.
 
-**External S3 storage** (e.g. DigitalOcean Spaces, AWS S3, Cloudflare R2): When you select `s3`, the wizard prompts for endpoint URL, region, bucket name, and access credentials. No MinIO container is deployed.
+## Environment Variables
 
-You can also switch an existing destination between local and external by re-running `bin/deploy configure -d <dest>` — existing secrets are preserved and new ones are prompted as needed.
+These are written into the generated config by the wizard — you normally do not set them by hand. Listed here for reference and troubleshooting.
+
+### Core
+
+| Variable | Purpose |
+| --- | --- |
+| `RAILS_ENV` / `RACK_ENV` | Runtime environment (`production`). |
+| `DOMAIN` | Public hostname (or server IP when no domain is set). |
+| `SSL_ENABLED` | `true` with a domain; `false` for IP-only deploys. |
+| `CLIENT_URL` / `CLIENT_BROWSER_API_URL` | Public URLs the client and browser use to reach the app. |
+| `CLIENT_SERVER_API_URL` | Internal URL the client uses to reach the API (`http://manifold-<dest>-api:3011`). |
+| `API_PORT` | API listen port (`3011`). |
+| `CLIENT_SERVER_PORT` | Client listen port (`3010`). |
+| `WORKER_COUNT` / `RAILS_MAX_THREADS` | Puma concurrency tuning. |
+
+### Database
+
+| Variable | Purpose |
+| --- | --- |
+| `RAILS_DB_HOST` / `RAILS_DB_PORT` | Primary DB host/port. |
+| `RAILS_DB_USER` / `RAILS_DB_NAME` | Primary DB user/name. |
+| `RAILS_CACHE_DB_*` | Same, for the cache database (`<name>_cache`). |
+| `PGHOST` / `PGPORT` / `PGUSER` | Used by `psql`/`pg_dump` inside the container. |
+
+### Storage (SeaweedFS / S3)
+
+| Variable | Purpose |
+| --- | --- |
+| `S3_ENDPOINT` | S3-compatible endpoint URL. |
+| `S3_REGION` | Bucket region. |
+| `UPLOAD_BUCKET` | Bucket name. |
+| `S3_FORCE_PATH_STYLE` | `true` for most providers; `false` for AWS S3. |
+| `MANIFOLD_SETTINGS_STORAGE_*` | Primary storage backend + object prefixes. |
+
+### Secrets (`.kamal/secrets.<dest>`)
+
+| Variable | Purpose |
+| --- | --- |
+| `SECRET_KEY_BASE` / `RAILS_SECRET_KEY` | Rails session/crypto keys. |
+| `POSTGRES_PASSWORD` | Local DB superuser password (local DB only). |
+| `RAILS_DB_PASS` / `RAILS_CACHE_DB_PASS` / `PGPASSWORD` | Application DB password(s). |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Object storage credentials (SeaweedFS or external S3; auto-generated for SeaweedFS). |
+
+The wizard can auto-generate the Rails and local-DB secrets. The secrets file supports `$VAR` and `$(command)` substitution, so derived values are set automatically.
+
+## Backups
+
+Persistent data lives on the server only when the corresponding service runs locally:
+
+| Data | Location | When it exists |
+| --- | --- | --- |
+| Database | `manifold-<dest>-db` data directory | Local DB only |
+| Uploads (local) | `manifold-<dest>-uploads` Docker volume | Local storage only |
+| Uploads (SeaweedFS) | `manifold-<dest>-storage` data directory | SeaweedFS only |
+| Uploads (S3) | External S3 bucket | External S3 only |
+
+Dump a **local** database directly from the running Postgres container (external databases should be backed up via your provider's tooling):
+
+```bash
+bin/deploy remote -d production \
+  "docker exec manifold-production-db pg_dump -U manifold manifold_production" > backup.sql
+```
+
+For **local-storage** uploads, copy the uploads volume off the server; on **S3**, rely on your bucket's own backup/versioning. Run backups on a schedule and store them off the server.
+
+Always take a fresh database dump **before raising the PostgreSQL version**, since the upgrade runs in place on the next deploy and cannot be rolled back.
+
+### Importing a v8 backup
+
+To migrate from a legacy (v8 or earlier) installation, use the `.tar` produced by the [documented Manifold backup approach](https://manifoldscholar.github.io/manifold-docusaurus/docs/administering/backup_restore):
+
+```bash
+bin/deploy import -d production ./manifold-backup-YYYY-MM-DD.tar
+```
+
+The tar must contain `dump.sql` and an `uploads/` directory at its root (the standard v8 layout). The command uploads and extracts it, stops the web and worker containers, drops and reloads the database, replaces the destination's uploaded files, reboots the app (running migrations and `manifold:upgrade` on startup), and reindexes search.
+
+This **replaces** all database and file data for the destination — you must type `yes` to confirm. Run `bin/deploy configure -d <dest>` first if the destination is not yet configured. Only v8 **filesystem** backups are supported as a source; if your v8 instance already used S3, copy the bucket contents to your new bucket directly instead.
 
 ## Troubleshooting
 
-**Build fails during `kamal setup`:**
-Make sure the `manifold` submodule is checked out: `git submodule update --init`.
+- **Site returns 503 right after deploy** — the API is still running migrations/upgrades. Watch progress: `bin/deploy logs api -d <dest>`.
+- **Check what's running** — `bin/deploy status -d <dest>`.
+- **Tail any container** — `bin/deploy logs <api|worker|client|db|storage|proxy> -d <dest>`.
+- **Open a Rails console** — `kamal console -d <dest>`.
+- **Shell on the server** — `bin/deploy remote -d <dest> <command>`.
+- **Build fails during `kamal setup`** (build mode only) — ensure the submodule is checked out: `git submodule update --init --remote --recursive -- manifold`.
+- **TLS certificate not issued** — confirm the domain's DNS resolves to the server IP and that ports 80/443 are open; Let's Encrypt must reach the server to issue the cert.
+- **Client can't reach the API** — all containers must be on the `kamal` Docker network. Verify: `bin/deploy remote -d <dest> "docker network inspect kamal"`.
+- **`/api` returns 502/404** — the API may not be healthy: `bin/deploy logs api -d <dest>`.
+- **External DB connection fails** — verify both `<name>` and `<name>_cache` exist, the credentials in the secrets file are correct, and the cluster allows your server's IP.
+- **Assets return 404** — on local storage, confirm the uploads volume is mounted; on S3, verify `S3_ENDPOINT`, `UPLOAD_BUCKET`, and `S3_REGION`, and that the access keys have `s3:GetObject`/`s3:PutObject` on the bucket.
+- **Kamal leaves orphaned containers after a failed remove** — use `bin/deploy nuke -d <dest>`, which cleans up gracefully, then `kamal setup -d <dest>` to redeploy.
 
-**SSL certificate not issued:**
-Ensure your domain's DNS A record points to the server IP and ports 80/443 are open. Let's Encrypt needs to reach the server to issue certificates.
+## Development
 
-**Client can't reach the API (`CLIENT_SERVER_API_URL`):**
-All containers must be on the `kamal` Docker network. Verify with:
+The CLI lives in `lib/manifold/`. The committed base config is `config/deploy.yml`; per-destination files and secrets are generated and gitignored.
+
+To build images locally instead of pulling from GHCR, choose **build** in the wizard. This requires the Manifold source as a submodule:
+
 ```bash
-ssh <user>@your-server "docker network inspect kamal"
+git submodule update --init --remote --recursive -- manifold
 ```
 
-**Database connection refused:**
-For a **local database**, the container may not be ready yet. Check its status:
-```bash
-kamal accessory details db -d production
-kamal accessory logs db -d production
-```
-For an **external database**, verify the host, port, credentials, and that the managed cluster allows connections from your server's IP.
+The submodule tracks a Manifold release. Updating Manifold normally means bumping the image version via `bin/deploy configure -d <dest>` (prebuilt mode), then `kamal deploy -d <dest>`. In build mode, advance the submodule pointer and redeploy.
 
-**`/api` requests return 502 or 404:**
-The API may not be running or healthy. Verify:
+## Testing
+
 ```bash
-kamal app details -d production
-kamal app logs -d production
+bundle install   # includes the test group
+rake test        # run the full Minitest suite (test/**/*_test.rb)
 ```
 
-**Assets return 404:**
-With **local storage**, ensure `RAILS_SERVE_STATIC_FILES` is `true` (it is by default) and the uploads volume is mounted. With **MinIO**, check that the storage accessory is running:
-```bash
-bin/deploy status -d production
-```
-With **external S3**, verify `S3_ENDPOINT`, `UPLOAD_BUCKET`, and `S3_REGION` in `config/deploy.<dest>.yml` are correct, and that the access keys in `.kamal/secrets.<dest>` have `s3:GetObject` / `s3:PutObject` permissions on the bucket.
-
-**`kamal remove` leaves orphaned containers:**
-Kamal's `remove` command can fail partway through, leaving stale containers. Use `bin/deploy nuke` instead, which handles cleanup gracefully:
-```bash
-bin/deploy nuke -d production
-```
+The suite covers the local CLI logic only — it never touches a server. Full deploys are validated by running `bin/deploy` and `kamal` against a real server.
 
 ## License
 
