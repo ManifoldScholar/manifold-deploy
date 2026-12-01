@@ -19,8 +19,13 @@ class ConfigTest < Minitest::Test
 
   def test_storage_predicates
     assert build_config(storage: "local").local_storage?
+    assert build_config(storage: "seaweedfs").seaweedfs_storage?
     assert build_config(storage: "minio").minio_storage?
     assert build_config(storage: "s3").s3_storage?
+    assert build_config(storage: "seaweedfs").accessory_storage?
+    assert build_config(storage: "minio").accessory_storage?
+    refute build_config(storage: "s3").accessory_storage?
+    assert build_config(storage: "seaweedfs").s3_compatible?
     assert build_config(storage: "minio").s3_compatible?
     assert build_config(storage: "s3").s3_compatible?
     refute build_config(storage: "local").s3_compatible?
@@ -153,6 +158,27 @@ class ConfigTest < Minitest::Test
     h = build_config(storage: "minio", minio_root_password: "x").to_override
     assert_includes h.dig(:servers, :web, :cmd), "ensure-bucket"
     refute h.dig(:servers, :web, :options).key?(:volume)
+  end
+
+  def test_seaweedfs_env_and_accessory
+    h = build_config(storage: "seaweedfs", s3_access_key_id: "AK", s3_secret_access_key: "SK").to_override
+    clear = h.dig(:env, :clear)
+    assert_equal "s3", clear[:MANIFOLD_SETTINGS_STORAGE_PRIMARY]
+    assert_equal "http://manifold-production-storage:8333", clear[:S3_ENDPOINT]
+    assert_equal "manifold-production-storage", clear[:UPLOAD_BUCKET]
+    assert_equal Config::SECRET_LIST_S3, h.dig(:env, :secret)
+
+    storage = h.dig(:accessories, :storage)
+    assert_equal Config::SEAWEEDFS_IMAGE, storage[:image]
+    assert_equal 8333, storage.dig(:proxy, :app_port)
+    assert_equal %w[S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY], storage.dig(:env, :secret)
+    assert_includes storage[:files].first, "seaweedfs/entrypoint.sh"
+  end
+
+  def test_seaweedfs_secrets_are_literal
+    out = build_config(storage: "seaweedfs", s3_access_key_id: "AK", s3_secret_access_key: "SK").send(:secrets_content)
+    assert_includes out, "S3_ACCESS_KEY_ID=AK"
+    assert_includes out, "S3_SECRET_ACCESS_KEY=SK"
   end
 
   def test_s3_env_and_secret_list_present_for_s3
@@ -304,6 +330,20 @@ class ConfigTest < Minitest::Test
       assert_equal "bkt", c.s3_bucket
       assert_equal true, c.s3_force_path_style
       assert_equal "AK", c.s3_access_key_id
+    end
+  end
+
+  def test_round_trip_prebuilt_local_seaweedfs
+    assert_round_trip(
+      server_ip: "203.0.113.4", domain: "m.example.com",
+      image_source: "prebuilt", image_version: "v10",
+      database: "local", storage: "seaweedfs",
+      postgres_password: "pgpw", s3_access_key_id: "AK", s3_secret_access_key: "SK"
+    ) do |c|
+      assert c.seaweedfs_storage?
+      assert c.accessory_storage?
+      assert_equal "AK", c.s3_access_key_id
+      assert_equal "SK", c.s3_secret_access_key
     end
   end
 

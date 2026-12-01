@@ -163,12 +163,13 @@ module Manifold
 
         if @config.minio_storage?
           UI.warn "This configuration uses MinIO. You can continue to use MinIO, but is no longer supported for new deployments."
-          UI.info "To move off MinIO, migrate its objects to S3 or local storage, then re-run this wizard."
+          UI.info "To move off MinIO, migrate its objects to SeaweedFS, external S3, or local storage, then re-run this wizard."
           return
         end
 
-        UI.info "Manifold needs a place to store files. It can store them in the local filesyste or in a S3-compatible bucket."
-        select_setting :storage, "Storage backend:", %w[local s3], default: "local"
+        UI.info "Manifold can store files on the local filesystem, in a self-hosted SeaweedFS accessory (S3-compatible),"
+        UI.info "or in an external S3-compatible bucket (AWS, DigitalOcean Spaces, Cloudflare R2, etc.)."
+        select_setting :storage, "Storage backend:", %w[local seaweedfs s3], default: "local"
         return unless @config.s3_storage?
 
         ask_setting :s3_endpoint, "S3 endpoint URL:", required: true
@@ -184,6 +185,8 @@ module Manifold
         fill_secret :postgres_password,    "POSTGRES_PASSWORD",    generator: :password if @config.local_database?
         fill_secret :db_password,          "Database password"                          if @config.external_database?
         fill_secret :minio_root_password,  "MINIO_ROOT_PASSWORD",  generator: :password if @config.minio_storage?
+        fill_secret :s3_access_key_id,     "S3_ACCESS_KEY_ID",     generator: :password if @config.seaweedfs_storage?
+        fill_secret :s3_secret_access_key, "S3_SECRET_ACCESS_KEY", generator: :password if @config.seaweedfs_storage?
         fill_secret :s3_access_key_id,     "S3 access key ID"                           if @config.s3_storage?
         fill_secret :s3_secret_access_key, "S3 secret access key"                       if @config.s3_storage?
       end

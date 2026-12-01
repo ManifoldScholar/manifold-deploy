@@ -28,6 +28,11 @@ module Manifold
     LOCAL_REGISTRY = "localhost:5555".freeze
     DEFAULT_VERSION = "v10".freeze
 
+    # The S3-compatible accessory store for new deployments. MinIO is the legacy
+    # equivalent, kept running for destinations that already use it.
+    SEAWEEDFS_IMAGE = "chrislusf/seaweedfs:4.56".freeze
+    MINIO_IMAGE = "minio/minio:RELEASE.2022-09-25T15-44-53Z".freeze
+
     POSTGRES_IMAGE = "pgautoupgrade/pgautoupgrade".freeze
     POSTGRES_VERSIONS = %w[15 16 17 18 19].freeze
     DEFAULT_POSTGRES_VERSION = "17".freeze
@@ -170,10 +175,13 @@ module Manifold
     def local_database? = database == "local"
     def external_database? = database == "external"
     def local_storage? = storage == "local"
+    def seaweedfs_storage? = storage == "seaweedfs"
     # MinIO is legacy; support it for existing configs, but not allowed for new ones
     def minio_storage? = storage == "minio"
     def s3_storage? = storage == "s3"
-    def s3_compatible? = minio_storage? || s3_storage?
+    # A self-hosted S3 accessory container (SeaweedFS, or legacy MinIO).
+    def accessory_storage? = seaweedfs_storage? || minio_storage?
+    def s3_compatible? = accessory_storage? || s3_storage?
     def ssl_disabled? = domain.nil? || domain.to_s.empty?
     def postgres_versioned_datadir? = postgres_version.to_i >= POSTGRES_VERSIONED_DATADIR_MIN
 
@@ -286,7 +294,8 @@ module Manifold
 
     def read_storage_options(env)
       if @override.dig(:accessories, :storage)
-        self.storage = "minio"
+        image = @override.dig(:accessories, :storage, :image).to_s
+        self.storage = image.start_with?("minio/") ? "minio" : "seaweedfs"
       elsif env[:MANIFOLD_SETTINGS_STORAGE_PRIMARY]
         self.storage = "s3"
         self.s3_endpoint = env[:S3_ENDPOINT]
@@ -396,11 +405,11 @@ module Manifold
         MANIFOLD_SETTINGS_STORAGE_TUS_PREFIX: "cache",
       }
 
-      if minio_storage?
+      if accessory_storage?
         {
           UPLOAD_CDN_HOST: client_url, UPLOAD_USE_ASSET_CDN: "true", UPLOAD_MAPPED_HOST: client_url,
           **prefixes,
-          S3_ENDPOINT: "http://#{svc}-storage:9000", S3_FORCE_PATH_STYLE: "true",
+          S3_ENDPOINT: "http://#{svc}-storage:#{accessory_storage_port}", S3_FORCE_PATH_STYLE: "true",
           S3_REGION: "us-east-1", UPLOAD_BUCKET: "#{svc}-storage",
         }
       else
@@ -412,12 +421,14 @@ module Manifold
       end
     end
 
+    def accessory_storage_port = seaweedfs_storage? ? 8333 : 9000
+
     def reconcile_accessories(h)
       acc = (h[:accessories] || {}).dup
       acc.delete(:db) unless local_database?
-      acc.delete(:storage) unless minio_storage?
+      acc.delete(:storage) unless accessory_storage?
       acc[:db] = db_accessory if local_database?
-      acc[:storage] = storage_accessory if minio_storage?
+      acc[:storage] = storage_accessory if accessory_storage?
       acc[:client] = client_accessory
       h[:accessories] = acc
     end
@@ -437,9 +448,38 @@ module Manifold
     end
 
     def storage_accessory
+      seaweedfs_storage? ? seaweedfs_accessory : minio_accessory
+    end
+
+    # The entrypoint writes s3.json from the injected S3_* secrets at boot and
+    # creates the bucket, so credentials never land in a committed file.
+    def seaweedfs_accessory
       {
         service: "#{svc}-storage",
-        image: "minio/minio:RELEASE.2022-09-25T15-44-53Z",
+        image: SEAWEEDFS_IMAGE,
+        host: server_ip,
+        proxy: {
+          host: effective_domain,
+          app_port: 8333,
+          path_prefixes: ["/#{svc}-storage"],
+          strip_path_prefix: false,
+          healthcheck: { path: "/healthz" },
+        },
+        env: {
+          clear: { UPLOAD_BUCKET: "#{svc}-storage" },
+          secret: %w[S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY],
+        },
+        files: [".kamal/seaweedfs/entrypoint.sh:/etc/seaweedfs/entrypoint.sh"],
+        directories: ["data:/data"],
+        options: { entrypoint: "/bin/sh" },
+        cmd: "/etc/seaweedfs/entrypoint.sh",
+      }
+    end
+
+    def minio_accessory
+      {
+        service: "#{svc}-storage",
+        image: MINIO_IMAGE,
         host: server_ip,
         proxy: {
           host: effective_domain,
@@ -519,7 +559,7 @@ module Manifold
           "S3_ACCESS_KEY_ID=$MINIO_ROOT_USER",
           "S3_SECRET_ACCESS_KEY=$MINIO_ROOT_PASSWORD",
         ]
-      elsif s3_storage?
+      elsif s3_compatible?
         [
           "", "S3_ACCESS_KEY_ID=#{s3_access_key_id}",
           "S3_SECRET_ACCESS_KEY=#{s3_secret_access_key}",
