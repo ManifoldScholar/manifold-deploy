@@ -37,13 +37,13 @@ module Manifold
         all_ok = true
         accessories.each do |name|
           UI.info "  Removing #{name}..."
-          unless system("kamal", "accessory", "remove", name, "-d", dest, "--confirmed")
+          unless kamal_system("accessory", "remove", name, "-d", dest, "--confirmed")
             all_ok = false
           end
         end
 
         UI.step "Removing app via kamal..."
-        unless system("kamal", "app", "remove", "-d", dest)
+        unless kamal_system("app", "remove", "-d", dest)
           all_ok = false
         end
 
@@ -77,7 +77,7 @@ module Manifold
         if remaining.empty?
           UI.step "Destination '#{dest}' removed."
           UI.newline
-          UI.info "To redeploy: kamal setup -d #{dest}"
+          UI.info "To redeploy: bin/deploy setup -d #{dest}"
         else
           UI.warn "Some containers remain:"
           puts remaining

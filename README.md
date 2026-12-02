@@ -8,7 +8,7 @@ This repository serves as a template and CLI tool for deploying [Manifold](https
 
 Manifold is a twelve-factor application: the images are immutable, configuration comes entirely from environment variables, and the only persistent state is the **database** and **asset storage**. Everything else can be destroyed and redeployed.
 
-Since Manifold version 9, Kamal is the primary supported deployment mechanism.
+Since Manifold version 9, Kamal is Manifold's supported deployment orchestrator.
 
 ## Features
 
@@ -61,7 +61,7 @@ This command launches an interactive wizard that asks about your server and how 
 | Destination name | `production` | Names this instance (e.g. `production`, `staging`). Enter the name of an existing destination to edit it. |
 | Server IPv4 address | (required) | Your server's public IP address. |
 | Domain name | (blank) | The domain name that is configured in DNS to point to your server. If blank, Manifold will be available at the IP address, but SSL will be disabled. |
-| Image source | `prebuilt` | Whether to use official images (`prebuilt`) or build Manifold yourself (`build`). Using official images is typically recommended. |
+| Image source | `prebuilt` | Whether to use official images (`prebuilt`) or build Manifold yourself (`build`). Using official images is recommended. |
 | Manifold version | `v10` | Prebuilt only. A major (`v10`), minor (`v10.0`), or exact (`v10.0.0`) Manifold version to deploy. |
 | Server architecture | `amd64` | Build only. `amd64` or `arm64`, matching your server. |
 | Database | `local` | `local` runs a Postgres container; `external` connects to a managed database (prompts for host, port, user, name, password). |
@@ -78,10 +78,10 @@ Re-run the tool at any time to edit a destination (`bin/deploy configure -d <des
 ### 4. Deploy Manifold
 
 ```bash
-kamal setup -d <dest>
+bin/deploy setup -d <dest>
 ```
 
-`kamal setup` installs Docker on the server (if necessary), then deploys the application. The first deployment runs database setup and upgrades before the application starts; it will likely take several minutes. Wait until it's finished.
+`bin/deploy setup` installs Docker on the server (if necessary), then deploys the application. The first deployment runs database setup and upgrades before the application starts; it will likely take several minutes. Wait until it's finished.
 
 ### 5. Create an administrator user
 
@@ -100,7 +100,7 @@ After the first deployment is complete, visit your domain (or `http://<server-ip
 If you make changes and need to re-deploy, simply use:
 
 ```bash
-kamal deploy -d <dest>
+bin/deploy deploy -d <dest>
 ```
 
 ## CLI Commands
@@ -109,13 +109,17 @@ There are 2 tools at your disposal for managing and interacting with your Manifo
 
 `bin/deploy` offers a number of convenient commands to update, import, destroy, or shell into your Manifold installation.
 
-`kamal` is the underlying deployment mechanism. Use it directly to deploy changes. See [Kamal's documentation](https://kamal-deploy.org/docs/commands/view-all-commands/) for more details.
+`bin/kamal` is a thin wrapper around Kamal, the underlying deployment mechanism. Use it for any Kamal command not already covered by `bin/deploy`.
+
+**NOTE:** Use `bin/kamal`, not just `kamal`. `bin/kamal` includes custom logic that bypasses some config validations that are not necessary to deploy Manifold. Failing to do so may result in deployment failures.
 
 ### `bin/deploy`
 
 | Command | Description |
 | --- | --- |
 | `configure` | Interactive wizard. Prompts for server, domain, image source, database, and storage, then writes the destination's config and secrets. |
+| `setup -d <dest>` | First-time provisioning (installs Docker) and deploy. Wraps `kamal setup`. |
+| `deploy -d <dest>` | Routine zero-downtime redeploy. Wraps `kamal deploy`. |
 | `admin -d <dest>` | Create an admin user on the remote instance (prompts for email and name; a temporary password is assigned automatically). |
 | `status -d <dest>` | Show containers, volumes, disk usage, and proxy status for the destination. |
 | `logs <container> -d <dest>` | Tail a container's logs. `<container>` is one of `api`, `worker`, `client`, `db`, `storage`, `proxy`. Defaults to `--tail 100 -f`; append Docker log flags to override. |
@@ -125,16 +129,16 @@ There are 2 tools at your disposal for managing and interacting with your Manifo
 
 Run `bin/deploy --help` for the full list, or `bin/deploy <command> --help` for usage.
 
-### `kamal`
+### `bin/kamal`
+
+First-time setup and routine deploys have dedicated `bin/deploy setup` / `bin/deploy deploy` commands above. For everything else, call Kamal through `bin/kamal`.
 
 | Command | Description |
 | --- | --- |
-| `kamal setup -d <dest>` | First-time provisioning (installs Docker) and deploy. |
-| `kamal deploy -d <dest>` | Routine zero-downtime redeploy. |
-| `kamal app logs -d <dest>` | Raw app logs (see `bin/deploy logs` for a friendlier wrapper). |
-| `kamal console -d <dest>` | Rails console in the `api` container. |
-| `kamal shell -d <dest>` | Bash shell in the `api` container. |
-| `kamal logs-{api\|client\|worker}` | Convenience access to logs in the named container. |
+| `bin/kamal app logs -d <dest>` | Raw app logs (see `bin/deploy logs` for a friendlier wrapper). |
+| `bin/kamal console -d <dest>` | Rails console in the `api` container. |
+| `bin/kamal shell -d <dest>` | Bash shell in the `api` container. |
+| `bin/kamal logs-{api\|client\|worker}` | Convenience access to logs in the named container. |
 
 See [Kamal's documentation](https://kamal-deploy.org/docs/commands/view-all-commands/) for more.
 
@@ -185,8 +189,8 @@ Several destinations can share one server; each gets isolated containers, volume
 ```bash
 bin/deploy configure -d production
 bin/deploy configure -d staging
-kamal setup -d production
-kamal setup -d staging
+bin/deploy setup -d production
+bin/deploy setup -d staging
 ```
 
 Running production and staging on the same VM is possible but generally discouraged for production, due to resource contention and a shared blast radius.
@@ -211,7 +215,7 @@ ssh:
 
 On the server, that user must:
 
-- Have **Docker already installed**. When Docker is present, Kamal runs every command directly as the SSH user and never needs `sudo`. (Letting Kamal install Docker during `kamal setup` instead requires passwordless `sudo`, which is out of scope here.)
+- Have **Docker already installed**. When Docker is present, Kamal runs every command directly as the SSH user and never needs `sudo`. (Letting Kamal install Docker during `bin/deploy setup` instead requires passwordless `sudo`, which is out of scope here.)
 - Be in the **`docker` group**, so it can run Docker without `sudo`. Verify with `docker ps` over SSH as that user.
 
 > **Security note:** the `docker` group is root-equivalent — any member can start a container that mounts the host filesystem as root. A non-root SSH user keeps you from operating as root directly, but is not a meaningful privilege reduction on its own. Treat docker-group access as you would root.
@@ -315,15 +319,15 @@ This **replaces** all database and file data for the destination — you must ty
 - **Site returns 503 right after deploy** — the API is still running migrations/upgrades. Watch progress: `bin/deploy logs api -d <dest>`.
 - **Check what's running** — `bin/deploy status -d <dest>`.
 - **Tail any container** — `bin/deploy logs <api|worker|client|db|storage|proxy> -d <dest>`.
-- **Open a Rails console** — `kamal console -d <dest>`.
+- **Open a Rails console** — `bin/kamal console -d <dest>`.
 - **Shell on the server** — `bin/deploy remote -d <dest> <command>`.
-- **Build fails during `kamal setup`** (build mode only) — ensure the submodule is checked out: `git submodule update --init --remote --recursive -- manifold`.
+- **Build fails during `bin/deploy setup`** (build mode only) — ensure the submodule is checked out: `git submodule update --init --remote --recursive -- manifold`.
 - **TLS certificate not issued** — confirm the domain's DNS resolves to the server IP and that ports 80/443 are open; Let's Encrypt must reach the server to issue the cert.
 - **Client can't reach the API** — all containers must be on the `kamal` Docker network. Verify: `bin/deploy remote -d <dest> "docker network inspect kamal"`.
 - **`/api` returns 502/404** — the API may not be healthy: `bin/deploy logs api -d <dest>`.
 - **External DB connection fails** — verify both `<name>` and `<name>_cache` exist, the credentials in the secrets file are correct, and the cluster allows your server's IP.
 - **Assets return 404** — on local storage, confirm the uploads volume is mounted; on S3, verify `S3_ENDPOINT`, `UPLOAD_BUCKET`, and `S3_REGION`, and that the access keys have `s3:GetObject`/`s3:PutObject` on the bucket.
-- **Kamal leaves orphaned containers after a failed remove** — use `bin/deploy nuke -d <dest>`, which cleans up gracefully, then `kamal setup -d <dest>` to redeploy.
+- **Kamal leaves orphaned containers after a failed remove** — use `bin/deploy nuke -d <dest>`, which cleans up gracefully, then `bin/deploy setup -d <dest>` to redeploy.
 
 ## Development
 
@@ -335,7 +339,7 @@ To build images locally instead of pulling from GHCR, choose **build** in the wi
 git submodule update --init --remote --recursive -- manifold
 ```
 
-The submodule tracks a Manifold release. Updating Manifold normally means bumping the image version via `bin/deploy configure -d <dest>` (prebuilt mode), then `kamal deploy -d <dest>`. In build mode, advance the submodule pointer and redeploy.
+The submodule tracks a Manifold release. Updating Manifold normally means bumping the image version via `bin/deploy configure -d <dest>` (prebuilt mode), then `bin/deploy deploy -d <dest>`. In build mode, advance the submodule pointer and redeploy.
 
 ## Testing
 
@@ -344,7 +348,7 @@ bundle install   # includes the test group
 rake test        # run the full Minitest suite (test/**/*_test.rb)
 ```
 
-The suite covers the local CLI logic only — it never touches a server. Full deploys are validated by running `bin/deploy` and `kamal` against a real server.
+The suite covers the local CLI logic only — it never touches a server. Full deploys are validated by running `bin/deploy` and `bin/kamal` against a real server.
 
 ## License
 

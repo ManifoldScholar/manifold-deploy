@@ -19,8 +19,10 @@ bin/deploy configure                # interactive wizard → generates config + 
 bin/deploy configure -d <dest>      # edit an existing destination (preserves secrets)
 bin/deploy configure -d <dest> --regenerate  # rewrite files from saved settings, no prompts
 
-kamal setup  -d <dest>              # first-time provision + deploy (ALL kamal cmds need -d)
-kamal deploy -d <dest>              # routine zero-downtime redeploy
+bin/deploy setup  -d <dest>         # first-time provision + deploy (wraps kamal setup)
+bin/deploy deploy -d <dest>         # routine zero-downtime redeploy (wraps kamal deploy)
+
+bin/kamal <cmd> -d <dest>           # any other kamal command (patched wrapper; ALL need -d)
 
 bin/deploy admin  -d <dest>         # create an admin user on the remote instance
 bin/deploy status -d <dest>         # containers, volumes, disk, proxy status
@@ -41,7 +43,7 @@ Minitest, in `test/`. The suite covers the local logic only — it never touches
 
 `test/test_helper.rb` provides the shared doubles: `FakePrompt` (scripted `ask`/`select`/`yes?` answers, so wizard and confirmation flows run without a TTY), `with_tmp_root` (points `Config.root` at a throwaway dir seeded with the committed base, so generated files never touch the repo), and `build_config` (a `Config` factory with per-variant overrides). Stubbing uses `Object#stub` from the `minitest-mock` gem — Minitest 6 extracted mock/stub out of the core gem, so `minitest-mock` is a required test dependency.
 
-Beyond this suite, destination deploys are still validated by running `bin/deploy` and `kamal` against a server.
+Beyond this suite, destination deploys are still validated by running `bin/deploy` and `bin/kamal` against a server.
 
 ## Architecture
 
@@ -86,6 +88,12 @@ Kamal builds only the primary API image. The **client** runs as an accessory, so
 
 Both hooks resolve the SSH user via `Manifold::Config.resolve_host` rather than hardcoding `root`, matching `ssh.user` from config.
 
+### Kamal wrapper and patches (`bin/kamal`, `lib/manifold/kamal_patches.rb`)
+
+Kamal mandates registry credentials and a `docker login` for any non-localhost registry, and validates a builder arch even when no build runs. Prebuilt destinations pull **public** images from `ghcr.io`, so none of that is needed. `kamal_patches.rb` carries four prepends against the pinned Kamal (`2.12.0`, exact-pinned in the Gemfile for exactly this reason): one lets `image:` carry its tag and treats it as Kamal's `version`; one drops the registry username/password requirement when absent; one skips `docker login` when no password is set; one defaults the builder arch for a builder-less config. `bin/kamal` loads these ahead of Kamal's own CLI, so **every** Kamal invocation must go through it — the CLI's `kamal_exec`/`kamal_system` helpers (`command.rb`) do, and users must run `bin/kamal`, never bare `kamal`, which would fail validation on a credential-less registry. `test/manifold/kamal_patches_test.rb` guards the patch targets against version drift.
+
+A prebuilt destination therefore emits `registry: { server: ghcr.io }` with no credentials and a tagged repo-only `image:`; a build destination keeps the on-server `localhost:5555` registry and a `builder` block. `bin/deploy setup`/`deploy` add `--skip-push` for prebuilt destinations so Kamal pulls the published image instead of building.
+
 ### Runtime topology
 
 kamal-proxy terminates HTTPS and routes `/api/*` to the API container, everything else to the client (SSR). The client internally proxies `/system` (uploads) and `/api/proxy` to the API. API + worker are Kamal **server roles** (same image, deployed together, zero-downtime); client and the optional db/storage are **accessories**. The API container's boot command runs `bin/ensure-db && manifold:upgrade && puma`, so migrations/upgrades happen automatically on deploy — no separate release step.
@@ -96,4 +104,5 @@ kamal-proxy terminates HTTPS and routes `/api/*` to the API container, everythin
 - Route user-facing output through `Manifold::UI`, not bare `puts`.
 - Shell out to remote commands via the `command.rb` SSH helpers; escape interpolated values with `Shellwords` (see `import.rb`).
 - Generated files (`config/deploy.*.yml`, `.kamal/secrets*`) are gitignored — do not commit real destination configs or secrets.
-- Updating Manifold = advancing the `manifold/` submodule pointer, then `kamal deploy`.
+- Never invoke `kamal` directly; go through `bin/kamal` (or the `kamal_exec`/`kamal_system` helpers) so the patches load.
+- Updating Manifold = advancing the `manifold/` submodule pointer, then `bin/deploy deploy`.

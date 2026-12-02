@@ -21,7 +21,8 @@ module Manifold
   class Config
     BASE_CONFIG_PATH = "config/deploy.yml"
 
-    GHCR_API_IMAGE = "ghcr.io/manifoldscholar/manifold-api".freeze
+    GHCR_SERVER = "ghcr.io".freeze
+    GHCR_API_IMAGE = "manifoldscholar/manifold-api".freeze
     GHCR_CLIENT_IMAGE = "ghcr.io/manifoldscholar/manifold-client".freeze
     LOCAL_API_IMAGE = "manifold-api".freeze
     LOCAL_CLIENT_IMAGE = "localhost:5555/manifold-client:latest".freeze
@@ -265,7 +266,7 @@ module Manifold
     end
 
     def read_image_options
-      if @override.key?(:builder) || @override.key?(:registry)
+      if @override.key?(:builder)
         self.image_source = "build"
       else
         self.image_source = "prebuilt"
@@ -343,7 +344,7 @@ module Manifold
         }
       else
         h[:image] = "#{GHCR_API_IMAGE}:#{image_version}"
-        h.delete(:registry)
+        h[:registry] = { server: GHCR_SERVER }
         h.delete(:builder)
       end
     end
