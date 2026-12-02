@@ -8,6 +8,31 @@ module Manifold
 
     private
 
+    # All Kamal invocations route through the wrapper, never bare `kamal`
+    def kamal_bin
+      File.join(Config.root, "bin", "kamal")
+    end
+
+    def kamal_exec(*args)
+      exec(kamal_bin, *args)
+    end
+
+    def kamal_system(*args)
+      system(kamal_bin, *args)
+    end
+
+    # --skip-push makes Kamal pull the published image for prebuilt destinations
+    def kamal_deploy!(subcommand, destination)
+      unless destination && Config.exist?(destination)
+        UI.error "No configuration for destination '#{destination}'. Run: bin/deploy configure -d #{destination}"
+        exit 1
+      end
+
+      args = [subcommand, "-d", destination]
+      args << "--skip-push" if Config.load(destination).prebuilt?
+      kamal_exec(*args)
+    end
+
     def resolve_host!(destination)
       unless destination
         UI.error "Missing required option: -d <destination>"

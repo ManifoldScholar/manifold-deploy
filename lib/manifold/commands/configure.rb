@@ -118,7 +118,7 @@ module Manifold
           UI.info "Entering a minor version (i.e. 'v10.0') will pull the latest patch version of the minor version provided (i.e. v10.0.X)."
           UI.info "Entering a patch version (i.e. 'v10.0.0') will pin to exactly that version (i.e. v10.0.0 only)."
           ask_setting :image_version, "Manifold version to deploy:", default: Config::DEFAULT_VERSION, required: true,
-                      parser: ->(result) { result.delete_prefix("v").prepend("v") }
+                      parser: ->(result) { result.delete_prefix("v") }
         end
       end
 
@@ -316,7 +316,7 @@ module Manifold
           UI.info "No database container will be deployed to your server."
           UI.newline
           UI.warn "IMPORTANT: External databases are not created by the deployment."
-          UI.warn "Create these on your cluster before running 'kamal deploy':"
+          UI.warn "Create these on your cluster before running 'bin/deploy deploy':"
           UI.info "  CREATE DATABASE #{@config.db_name};"
           UI.info "  CREATE DATABASE #{@config.db_name}_cache;"
         else
@@ -347,7 +347,7 @@ module Manifold
 
         UI.info "Read the summary above closely, and prepare any external dependencies as described."
         UI.info "Then, you can deploy your Manifold installation with:"
-        UI.info "  kamal setup -d #{@config.dest}"
+        UI.info "  bin/deploy setup -d #{@config.dest}"
 
         UI.newline
 

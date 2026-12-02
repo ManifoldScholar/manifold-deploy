@@ -67,8 +67,8 @@ class ConfigTest < Minitest::Test
   def test_prebuilt_image_sets_ghcr_reference_without_builder
     h = build_config(image_source: "prebuilt", image_version: "v10").to_override
     assert_equal "#{Config::GHCR_API_IMAGE}:v10", h[:image]
+    assert_equal Config::GHCR_SERVER, h.dig(:registry, :server)
     refute h.key?(:builder)
-    refute h.key?(:registry)
   end
 
   def test_build_image_sets_builder_and_registry

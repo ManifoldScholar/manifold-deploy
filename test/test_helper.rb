@@ -26,6 +26,17 @@ module Manifold
       end
     end
 
+    # Path commands shell out to for Kamal (the patched wrapper), resolved the
+    # same way Command#kamal_bin does so it tracks a stubbed Config.root.
+    def kamal_bin
+      File.join(Manifold::Config.root, "bin", "kamal")
+    end
+
+    # True if any captured call is a Kamal wrapper invocation with the given args.
+    def kamal_call?(calls, *args)
+      calls.any? { |c| c.first.to_s.end_with?("bin/kamal") && c.drop(1) == args }
+    end
+
     # Builds a Config with sensible defaults, overridable per variant.
     def build_config(dest: "production", **opts)
       defaults = {

@@ -1,0 +1,8 @@
+#!/usr/bin/env ruby
+# Drop-in replacement for the `kamal` executable. Loads Manifold's Kamal
+# patches so credential-less pulls of public prebuilt images work, then hands
+# off to Kamal's own CLI entry point. Use this instead of `kamal` for any
+# manual Kamal command against a Manifold destination.
+require "bundler/setup"
+require_relative "../lib/manifold/kamal_patches"
+load Gem.bin_path("kamal", "kamal")

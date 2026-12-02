@@ -12,7 +12,7 @@ module Manifold
 
         cmd = "bin/rails 'manifold:user:create:admin[#{email},#{first_name},#{last_name}]'"
 
-        exec("kamal", "app", "exec", "-i", "-d", dest, "-r", "web", "--reuse", cmd)
+        kamal_exec("app", "exec", "-i", "-d", dest, "-r", "web", "--reuse", cmd)
       end
     end
   end

@@ -44,7 +44,10 @@ x-rails-secrets: &rails-secrets
 # zero-downtime deploys, and routes `kamal app exec` / `kamal console` here.
 
 service: manifold-api
-image: ghcr.io/manifoldscholar/manifold-api
+image: manifoldscholar/manifold-api
+
+registry:
+  server: ghcr.io
 
 servers:
   web:

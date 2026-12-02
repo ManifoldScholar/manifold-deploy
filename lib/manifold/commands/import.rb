@@ -179,9 +179,9 @@ module Manifold
       def reindex
         UI.step "Reindexing search..."
         cmd = "bin/rails manifold:search:reindex"
-        unless system("kamal", "app", "exec", "-d", @dest, "-r", "web", "--reuse", cmd)
+        unless kamal_system("app", "exec", "-d", @dest, "-r", "web", "--reuse", cmd)
           UI.warn "Reindex failed. You can retry manually:"
-          UI.info "  kamal app exec -d #{@dest} -r web --reuse \"#{cmd}\""
+          UI.info "  bin/kamal app exec -d #{@dest} -r web --reuse \"#{cmd}\""
         end
       end
 

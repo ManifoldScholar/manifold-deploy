@@ -22,9 +22,9 @@ class NukeTest < Minitest::Test
     config = build_config(dest: "prod", database: "local", storage: "local")
     sys_calls, = run_nuke("prod", config)
 
-    assert_includes sys_calls, ["kamal", "accessory", "remove", "db", "-d", "prod", "--confirmed"]
-    assert_includes sys_calls, ["kamal", "accessory", "remove", "client", "-d", "prod", "--confirmed"]
-    assert_includes sys_calls, ["kamal", "app", "remove", "-d", "prod"]
+    assert kamal_call?(sys_calls, "accessory", "remove", "db", "-d", "prod", "--confirmed")
+    assert kamal_call?(sys_calls, "accessory", "remove", "client", "-d", "prod", "--confirmed")
+    assert kamal_call?(sys_calls, "app", "remove", "-d", "prod")
   end
 
   def test_warns_about_data_loss_for_local_backends

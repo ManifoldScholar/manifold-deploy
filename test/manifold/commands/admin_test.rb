@@ -13,7 +13,7 @@ class AdminTest < Minitest::Test
     end
 
     assert_equal(
-      ["kamal", "app", "exec", "-i", "-d", "prod", "-r", "web", "--reuse",
+      [kamal_bin, "app", "exec", "-i", "-d", "prod", "-r", "web", "--reuse",
        "bin/rails 'manifold:user:create:admin[a@b.com,Ada,Lovelace]'"],
       captured
     )
